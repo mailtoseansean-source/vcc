@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "vcc",
+  "version": "${version}",
+  "name": "VCC Development Toolkit",
+  "description": "Connects Claude to your game over a local, authenticated MCP connection so it can read the world, run commands you approve and take screenshots. Built for the Valeria Combat Championships.",
+  "authors": ["Sean (Valeria SMP)"],
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.valeria.vcc.client.VccClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
