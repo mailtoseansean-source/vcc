@@ -52,6 +52,21 @@ public class BuildFingerprintTest {
         assertFalse(keys.contains("build/libs/a.jar"));
     }
 
+    @Test public void coversCodeOfBuildsNamedInIncludeBuild() throws Exception {
+        Path p = tmp.newFolder("p4").toPath();
+        Files.writeString(p.resolve("settings.gradle.kts"), "pluginManagement { includeBuild(\"plugins\") }\nincludeBuild 'logic'\n");
+        for (String f : new String[]{"logic/build.gradle.kts", "logic/src/main/kotlin/conv.gradle.kts", "logic/src/main/java/P.java",
+                "plugins/src/main/groovy/Q.groovy", "src/main/java/Code.java"}) {
+            Files.createDirectories(p.resolve(f).getParent());
+            Files.writeString(p.resolve(f), f);
+        }
+        Set<String> keys = BuildFingerprint.files(p).keySet();
+        assertTrue(keys.toString(), keys.contains("logic/src/main/kotlin/conv.gradle.kts"));
+        assertTrue(keys.toString(), keys.contains("logic/src/main/java/P.java"));
+        assertTrue(keys.toString(), keys.contains("plugins/src/main/groovy/Q.groovy"));
+        assertFalse(keys.contains("src/main/java/Code.java"));
+    }
+
     @Test public void coversTheGradleHomeInitScriptsAndProperties() throws Exception {
         Path home = tmp.newFolder("gh").toPath();
         Files.createDirectories(home.resolve("init.d"));

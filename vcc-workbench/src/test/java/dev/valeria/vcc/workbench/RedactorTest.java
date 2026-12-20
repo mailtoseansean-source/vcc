@@ -45,6 +45,7 @@ public class RedactorTest {
         hidden("aws AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE");
         hidden("--password hunter2", "hunter2");
         hidden("password hunter3", "hunter3");
+        hidden("header X-Api-Key abcdef1234567890abcdef12", "abcdef1234567890abcdef12");
     }
 
     @Test(timeout = 3000) public void longHostileLinesStayFast() {

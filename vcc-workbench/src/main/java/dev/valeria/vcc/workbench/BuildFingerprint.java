@@ -29,6 +29,7 @@ public final class BuildFingerprint {
     /** Relative path (with /) to SHA-256 hex, sorted. */
     public static Map<String, String> files(Path project) throws IOException {
         Path projectReal = project.toRealPath();
+        Set<Path> included = includedBuilds(project);
         Map<String, String> out = new TreeMap<>();
         Files.walkFileTree(project, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) throws IOException {
@@ -37,14 +38,14 @@ public final class BuildFingerprint {
                 if (a.isSymbolicLink() || a.isOther() || !dir.toRealPath().startsWith(projectReal)) return FileVisitResult.SKIP_SUBTREE;
                 String name = lower(dir.getFileName().toString());
                 if (SKIP_DIRS.contains(name)) return FileVisitResult.SKIP_SUBTREE;
-                if (name.equals("src") && !isBuildLogic(project, dir.getParent())) return FileVisitResult.SKIP_SUBTREE;
+                if (name.equals("src") && !isBuildLogic(project, dir.getParent(), included)) return FileVisitResult.SKIP_SUBTREE;
                 return FileVisitResult.CONTINUE;
             }
 
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
                 if (!a.isRegularFile()) return FileVisitResult.CONTINUE;
                 String rel = rel(project, file);
-                if (isBuildFile(rel) || insideBuildLogicSource(project, file)) out.put(rel, sha256(Files.readAllBytes(file)));
+                if (isBuildFile(rel) || insideBuildLogicSource(project, file, included)) out.put(rel, sha256(Files.readAllBytes(file)));
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -94,17 +95,41 @@ public final class BuildFingerprint {
         return false;
     }
 
-    /** buildSrc, or an included build (a folder below the project root with its own settings file). */
-    private static boolean isBuildLogic(Path project, Path dir) throws IOException {
+    private static final java.util.regex.Pattern INCLUDE_BUILD =
+            java.util.regex.Pattern.compile("includeBuild\\s{0,8}+\\(?\\s{0,8}+[\"']([^\"'\\r\\n]{1,256}+)[\"']");
+
+    /** Folders named by includeBuild(...) in any settings file of the project, as real paths inside it. */
+    static Set<Path> includedBuilds(Path project) throws IOException {
+        Set<Path> out = new HashSet<>();
+        Path real = project.toRealPath();
+        try (var s = Files.walk(project, 3)) {
+            for (Path f : s.filter(Files::isRegularFile).toList()) {
+                String n = lower(f.getFileName().toString());
+                if (!n.equals("settings.gradle") && !n.equals("settings.gradle.kts")) continue;
+                if (Files.size(f) > 1_000_000) continue;
+                java.util.regex.Matcher m = INCLUDE_BUILD.matcher(Files.readString(f));
+                while (m.find()) {
+                    Path d = f.getParent().resolve(m.group(1)).normalize();
+                    if (d.startsWith(project)) out.add(d.toAbsolutePath().normalize());
+                }
+            }
+        }
+        out.removeIf(d -> !d.startsWith(project.toAbsolutePath().normalize()) && !d.startsWith(real));
+        return out;
+    }
+
+    /** buildSrc, a folder named by includeBuild, or a folder below the project root with its own settings file. */
+    private static boolean isBuildLogic(Path project, Path dir, Set<Path> included) throws IOException {
         for (Path d = dir; d != null && d.startsWith(project) && !d.equals(project); d = d.getParent()) {
-            if (lower(d.getFileName().toString()).equals("buildsrc") || hasSettingsFile(d)) return true;
+            if (lower(d.getFileName().toString()).equals("buildsrc") || hasSettingsFile(d)
+                    || included.contains(d.toAbsolutePath().normalize())) return true;
         }
         return false;
     }
 
-    private static boolean insideBuildLogicSource(Path project, Path file) throws IOException {
+    private static boolean insideBuildLogicSource(Path project, Path file, Set<Path> included) throws IOException {
         for (Path d = file.getParent(); d != null && d.startsWith(project) && !d.equals(project); d = d.getParent()) {
-            if (lower(d.getFileName().toString()).equals("src")) return isBuildLogic(project, d.getParent());
+            if (lower(d.getFileName().toString()).equals("src")) return isBuildLogic(project, d.getParent(), included);
         }
         return false;
     }

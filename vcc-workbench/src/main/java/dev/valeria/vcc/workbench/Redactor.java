@@ -32,7 +32,7 @@ public final class Redactor {
             // secret word, optional rest of a key name, then = or :
             Pattern.compile("(?i)(" + SECRET_WORD + "[\\w.\\-]{0,64}+\"?\\s{0,4}+[:=]\\s{0,4}+\"?)[^\\s\"',;]{1,1024}+"),
             // --password value, password value
-            Pattern.compile("(?i)((?<![\\w.])-{0,2}(?:password|passwd|pwd|secret|token)\\s{1,4}+)[^\\s\"',;:=-][^\\s\"',;]{0,1023}+"),
+            Pattern.compile("(?i)((?<![\\w.])-{0,2}(?:password|passwd|pwd|secret|token|api[_-]?key)\\s{1,4}+)[^\\s\"',;:=-][^\\s\"',;]{0,1023}+"),
             // long base64-like runs (keys, encoded credentials)
             Pattern.compile("(?<![A-Za-z0-9+/=_\\\\.-])[A-Za-z0-9+/]{40,4096}+={0,2}(?![A-Za-z0-9+/=])"),
     };
