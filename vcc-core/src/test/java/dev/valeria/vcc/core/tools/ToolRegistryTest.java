@@ -86,4 +86,15 @@ public class ToolRegistryTest {
         assertTrue(json.get("isError").getAsBoolean());
         assertEquals("Not in a world", json.getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString());
     }
+
+    @Test
+    public void severalImagesWithCaptions() {
+        JsonObject json = ToolResult.images(java.util.List.of(new byte[]{1}, new byte[]{2}), java.util.List.of("north-west", "top"), "2 views").toJson();
+        JsonArray c = json.getAsJsonArray("content");
+        assertEquals(5, c.size()); // summary, then caption + image per view
+        assertEquals("2 views", c.get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals("north-west", c.get(1).getAsJsonObject().get("text").getAsString());
+        assertEquals("image", c.get(2).getAsJsonObject().get("type").getAsString());
+        assertEquals("image", c.get(4).getAsJsonObject().get("type").getAsString());
+    }
 }

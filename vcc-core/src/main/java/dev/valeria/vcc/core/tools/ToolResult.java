@@ -32,6 +32,21 @@ public final class ToolResult {
         return new ToolResult(c, false);
     }
 
+    /** A summary line, then a caption and an image for each view. */
+    public static ToolResult images(java.util.List<byte[]> pngs, java.util.List<String> captions, String summary) {
+        JsonArray c = new JsonArray();
+        c.add(textItem(summary));
+        for (int i = 0; i < pngs.size(); i++) {
+            c.add(textItem(i < captions.size() ? captions.get(i) : "view " + (i + 1)));
+            JsonObject img = new JsonObject();
+            img.addProperty("type", "image");
+            img.addProperty("data", Base64.getEncoder().encodeToString(pngs.get(i)));
+            img.addProperty("mimeType", "image/png");
+            c.add(img);
+        }
+        return new ToolResult(c, false);
+    }
+
     public static ToolResult error(String message) {
         JsonArray c = new JsonArray();
         c.add(textItem(message));
