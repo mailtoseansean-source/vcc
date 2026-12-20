@@ -3,8 +3,10 @@ package dev.valeria.vcc.workbench;
 import com.google.gson.JsonObject;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -68,9 +70,15 @@ public final class JobRunner implements AutoCloseable {
     }
 
     private void pump(Job job) {
-        try (InputStream in = job.process().getInputStream();
-             OutputStream out = Files.newOutputStream(job.log(), StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-            in.transferTo(out);
+        // Line by line, redacted before it touches the disk.
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(job.process().getInputStream(), StandardCharsets.UTF_8));
+             BufferedWriter out = Files.newBufferedWriter(job.log(), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+            String line;
+            while ((line = in.readLine()) != null) {
+                out.write(Redactor.redact(line));
+                out.newLine();
+                out.flush();
+            }
         } catch (IOException ignored) {
             // the process was killed; its output ends here
         }

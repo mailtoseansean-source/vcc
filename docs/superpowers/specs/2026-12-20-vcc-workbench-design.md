@@ -154,6 +154,11 @@ build script from reading files or using the network as Sean's user account. Wha
 - Full isolation (reads and network too) needs Windows Sandbox (Pro edition, admin to enable), a separate Windows
   account (admin to create) or AppContainer native code. Not planned; each would be Sean's call.
 
+- Approvals are stored outside the workspace (`~\.vcc\workbench\approvals.json`), and job logs are redacted
+  line by line before they reach the disk. A build that Sean already allowed still runs as his account, so until
+  stage 3 it could edit that file or the logs. The approval step protects against unexpected scripts, not against a
+  script Sean has allowed.
+
 The skill and every status report say "not sandboxed" until stage 3 is verified on the PC.
 
 ## Left to the builder

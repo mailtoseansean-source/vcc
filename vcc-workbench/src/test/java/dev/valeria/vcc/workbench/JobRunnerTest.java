@@ -35,6 +35,7 @@ public class JobRunnerTest {
         assertEquals(Integer.valueOf(3), j.exitCode());
         String log = Files.readString(tmp.getRoot().toPath().resolve("logs/jobs/" + j.id() + ".log"));
         assertTrue(log.contains("hello"));
+        assertFalse("job log file must be redacted", log.contains("pw9"));
         assertTrue(j.tail(10).contains("hello"));
         assertFalse("tail must be redacted", j.tail(10).contains("pw9"));
     }

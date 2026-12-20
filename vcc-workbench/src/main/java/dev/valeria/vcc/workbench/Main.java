@@ -51,7 +51,7 @@ public final class Main {
         Optional<Path> javaOverride = java;
         Optional<Path> java21 = JavaLocator.find21(javaOverride, JavaLocator.DEFAULT_SEARCH);
         ToolRegistry registry = new ToolRegistry();
-        new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(logs.resolve("approvals.json")), new SwingApprovals(),
+        new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new SwingApprovals(),
                 () -> java21, clock, Duration.ofSeconds(50)).register(registry);
         log.event("start", new com.google.gson.JsonObject());
         System.err.println("[vcc-workbench] workspace " + ws.root() + ", Java 21 " + java21.map(Path::toString).orElse("NOT FOUND"));
@@ -59,6 +59,11 @@ public final class Main {
                 "Local build helper for Sean's VCC workspace. Only listed jobs; changed build scripts need Sean's Allow. Not sandboxed.");
         StdioServer.run(new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8)), out, protocol);
         runner.close();
+    }
+
+    /** Kept outside the workspace so a build can't approve its own changes by editing a file next to it. */
+    static Path approvalsFile() {
+        return Path.of(System.getProperty("user.home"), ".vcc", "workbench", "approvals.json");
     }
 
     private static String version() {
