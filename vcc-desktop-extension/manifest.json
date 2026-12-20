@@ -1,0 +1,34 @@
+{
+  "manifest_version": "0.3",
+  "name": "vcc",
+  "display_name": "VCC Toolkit (Minecraft)",
+  "version": "0.1.0",
+  "description": "Connects Claude to your running Minecraft 1.21.11 game through the VCC Fabric mod.",
+  "long_description": "Needs the VCC Development Toolkit mod (vcc-fabric-client) in your Fabric 1.21.11 profile. Start Minecraft first; the mod listens on 127.0.0.1 only and checks a secret token. World-changing commands ask you in game with Allow/Deny. Press End in game to block Claude at once.",
+  "author": {
+    "name": "Sean (Valeria SMP)"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"]
+    }
+  },
+  "tools": [
+    {"name": "vcc_status", "description": "Connection and game state"},
+    {"name": "get_player", "description": "Position, facing, targeted block and inventory"},
+    {"name": "read_blocks", "description": "Block states in a box of up to 32,768 blocks"},
+    {"name": "get_heightmap", "description": "Ground height, surface block and water depth over an area"},
+    {"name": "recent_messages", "description": "Recent chat and command feedback"},
+    {"name": "run_command", "description": "Runs a command as you; world changes ask first"},
+    {"name": "take_screenshot", "description": "Captures the game view"}
+  ],
+  "compatibility": {
+    "platforms": ["win32", "darwin", "linux"],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  }
+}
