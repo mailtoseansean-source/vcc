@@ -45,9 +45,11 @@ public final class Journal {
                 for (var e : root.getAsJsonArray("ops")) {
                     JsonObject o = e.getAsJsonObject();
                     JsonArray b = o.getAsJsonArray("box");
+                    Status st = Status.valueOf(o.get("status").getAsString());
+                    if (st == Status.RUNNING) st = Status.CANCELLED; // the game stopped mid-edit; keep it undoable
                     j.ops.add(new Op(o.get("id").getAsString(), o.get("kind").getAsString(), o.get("dimension").getAsString(),
                             new Box(b.get(0).getAsInt(), b.get(1).getAsInt(), b.get(2).getAsInt(), b.get(3).getAsInt(), b.get(4).getAsInt(), b.get(5).getAsInt()),
-                            o.get("summary").getAsString(), o.get("created").getAsString(), Status.valueOf(o.get("status").getAsString()),
+                            o.get("summary").getAsString(), o.get("created").getAsString(), st,
                             o.get("pieces").getAsInt()));
                 }
             }

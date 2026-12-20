@@ -61,7 +61,7 @@ public final class Placement {
                 if (!tag.contains("DataVersion")) NbtUtils.addCurrentDataVersion(tag);
                 StructureTemplate t = level.getServer().getStructureManager().readStructure(tag);
                 StructurePlaceSettings settings = new StructurePlaceSettings().setRotation(r).setIgnoreEntities(true);
-                t.placeInWorld(level, pos, pos, settings, RandomSource.create(), Block.UPDATE_CLIENTS);
+                t.placeInWorld(level, pos, pos, settings, RandomSource.create(), Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS);
             }));
         }
         return steps;

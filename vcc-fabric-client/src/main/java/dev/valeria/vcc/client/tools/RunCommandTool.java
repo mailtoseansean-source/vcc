@@ -144,7 +144,8 @@ public final class RunCommandTool {
         return roots;
     }
 
-    private static void showPrompt(Confirmations.Pending p) {
+    /** Shows the Allow/Deny line in chat. Game thread only. */
+    public static void showPrompt(Confirmations.Pending p) {
         Minecraft mc = Minecraft.getInstance();
         MutableComponent allow = Component.literal("[Allow]").withStyle(s -> s.withColor(ChatFormatting.GREEN).withBold(true)
                 .withClickEvent(new ClickEvent.RunCommand("/vcc allow " + p.id()))

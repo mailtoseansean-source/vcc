@@ -25,7 +25,7 @@ public class JournalTest {
         assertEquals(2, again.list().size());
         assertEquals(Journal.Status.DONE, again.get("op-1").status());
         assertEquals(4, again.get("op-1").pieces());
-        assertEquals(Journal.Status.RUNNING, again.get("op-2").status());
+        assertEquals("a RUNNING op left by a closed game reloads as CANCELLED", Journal.Status.CANCELLED, again.get("op-2").status());
         assertEquals(Box.of(0, 60, 0, 10, 70, 10), again.get("op-1").box());
         assertEquals("op-3", again.begin("clear", "minecraft:overworld", Box.of(0, 0, 0, 1, 1, 1), "x").id());
     }
@@ -53,5 +53,16 @@ public class JournalTest {
     public void corruptJournalStartsFresh() throws Exception {
         java.nio.file.Files.writeString(tmp.getRoot().toPath().resolve("journal.json"), "{bad");
         assertEquals(0, Journal.load(tmp.getRoot().toPath()).list().size());
+    }
+
+    // Review 5: an op left RUNNING by a crash must stay undoable.
+    @Test
+    public void runningOpsBecomeCancelledOnLoad() throws Exception {
+        Path dir = tmp.getRoot().toPath().resolve("crash");
+        Journal j = Journal.load(dir);
+        j.begin("place", "d", Box.of(0, 0, 0, 1, 1, 1), "x");
+        Journal again = Journal.load(dir);
+        assertEquals(Journal.Status.CANCELLED, again.get("op-1").status());
+        assertEquals("op-1", again.lastUndoable().id());
     }
 }

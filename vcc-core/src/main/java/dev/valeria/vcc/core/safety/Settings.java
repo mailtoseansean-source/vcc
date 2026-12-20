@@ -25,7 +25,8 @@ public final class Settings {
                 if (o.has("autoApprove")) s.autoApprove = o.get("autoApprove").getAsBoolean();
             }
         } catch (IOException | RuntimeException e) {
-            // unreadable: keep the defaults
+            // The file exists but can't be read: fail closed, so a crash mid-write never turns auto mode back on.
+            s.autoApprove = false;
         }
         return s;
     }
@@ -40,6 +41,8 @@ public final class Settings {
         o.addProperty("autoApprove", on);
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null) Files.createDirectories(parent);
-        Files.writeString(file, o + "\n", StandardCharsets.UTF_8);
+        Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.writeString(tmp, o + "\n", StandardCharsets.UTF_8);
+        Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 }

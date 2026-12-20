@@ -29,10 +29,18 @@ public class SettingsTest {
         assertTrue(Settings.load(f).autoApprove());
     }
 
+    // Review 10: a file that exists but can't be read must not silently turn auto mode back on.
     @Test
-    public void corruptFileFallsBackToDefaults() throws Exception {
+    public void corruptFileFailsClosed() throws Exception {
         Path f = tmp.getRoot().toPath().resolve("settings.json");
         Files.writeString(f, "{not json");
-        assertTrue(Settings.load(f).autoApprove());
+        assertFalse(Settings.load(f).autoApprove());
+    }
+
+    @Test
+    public void saveLeavesNoTempFile() throws Exception {
+        Path f = tmp.getRoot().toPath().resolve("s/settings.json");
+        Settings.load(f).setAutoApprove(false);
+        assertFalse(Files.exists(f.resolveSibling("settings.json.tmp")));
     }
 }

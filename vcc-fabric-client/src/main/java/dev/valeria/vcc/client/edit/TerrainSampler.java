@@ -17,12 +17,15 @@ public final class TerrainSampler {
         /** Highest non-air block of each column, trees and plants included. */
         public final int[] top;
         public final int unknownColumns;
+        /** Columns holding player-made blocks or block entities: left out of terrain work and site scoring. */
+        public final int builtColumns;
 
-        Sample(HeightGrid grid, BlockState[] surface, int[] top, int unknown) {
+        Sample(HeightGrid grid, BlockState[] surface, int[] top, int unknown, int built) {
             this.grid = grid;
             this.surface = surface;
             this.top = top;
             this.unknownColumns = unknown;
+            this.builtColumns = built;
         }
 
         public BlockState surfaceAt(int localX, int localZ) {
@@ -37,7 +40,7 @@ public final class TerrainSampler {
     private TerrainSampler() {}
 
     static boolean isTree(BlockState s) {
-        return s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS);
+        return Naturalness.wildTree(s);
     }
 
     /** Air, plants, snow layers and other things you walk through (but not water). */
@@ -51,7 +54,7 @@ public final class TerrainSampler {
         int[] top = new int[width * length];
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         int minY = level.getMinY();
-        int unknown = 0;
+        int unknown = 0, built = 0;
         for (int lz = 0; lz < length; lz++)
             for (int lx = 0; lx < width; lx++) {
                 int x = x0 + lx, z = z0 + lz;
@@ -63,10 +66,18 @@ public final class TerrainSampler {
                 int y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1;
                 top[lz * width + lx] = y;
                 BlockState s = level.getBlockState(pos.set(x, y, z));
-                boolean trees = false;
-                while (y > minY && (isTree(s) || passable(s))) {
+                boolean trees = false, madeByPlayer = false;
+                while (y > minY && (isTree(s) || passable(s) || !Naturalness.naturalGround(s) && !s.blocksMotion())) {
+                    if (!isTree(s) && !Naturalness.naturalCover(s)) madeByPlayer = true;
+                    if (level.getBlockEntity(pos) != null) madeByPlayer = true;
                     if (isTree(s)) trees = true;
                     s = level.getBlockState(pos.set(x, --y, z));
+                }
+                if (!Naturalness.naturalGround(s) && s.getFluidState().isEmpty()) madeByPlayer = true;
+                if (madeByPlayer) {
+                    g.setUnknown(lx, lz);
+                    built++;
+                    continue;
                 }
                 int water = 0;
                 while (y > minY && s.getFluidState().is(FluidTags.WATER) && !s.blocksMotion()) {
@@ -79,6 +90,6 @@ public final class TerrainSampler {
                 g.set(lx, lz, y, water, trees, voids);
                 surface[lz * width + lx] = s;
             }
-        return new Sample(g, surface, top, unknown);
+        return new Sample(g, surface, top, unknown, built);
     }
 }

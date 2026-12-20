@@ -71,4 +71,17 @@ public class BlendPlannerTest {
         BlendPlanner.Plan p = BlendPlanner.plan(g, SiteScorerTest.square(6), 8, 8, 64, 3, 12, 1L);
         for (BlendPlanner.Change c : p.changes()) assertFalse(c.x() == 5 && c.z() == 5);
     }
+
+    // Review 9: callers sample at least reach(maxRadius) around the footprint, so the blend never stops at the sample edge.
+    @Test
+    public void changesStayWithinReach() {
+        HeightGrid g = SiteScorerTest.flat(120, 120, 30);
+        int maxR = 24;
+        BlendPlanner.Plan p = BlendPlanner.plan(g, SiteScorerTest.square(10), 55, 55, 64, 3, maxR, 5L);
+        int reach = BlendPlanner.reach(maxR);
+        for (BlendPlanner.Change c : p.changes()) {
+            int dx = Math.max(0, Math.max(55 - c.x(), c.x() - 64)), dz = Math.max(0, Math.max(55 - c.z(), c.z() - 64));
+            assertTrue("change at distance " + Math.hypot(dx, dz) + " beyond reach " + reach, Math.hypot(dx, dz) <= reach);
+        }
+    }
 }

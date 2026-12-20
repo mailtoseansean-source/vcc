@@ -16,6 +16,29 @@ public final class Nbt {
             STRING = 8, LIST = 9, COMPOUND = 10, INT_ARRAY = 11, LONG_ARRAY = 12;
     private static final int MAX_DEPTH = 512;
     private static final int MAX_ARRAY = 64 * 1024 * 1024;
+    /** Rough memory budget for one file, charged before allocating, like vanilla's NbtAccounter. */
+    static final long MAX_BYTES = 256L * 1024 * 1024;
+
+    /** Counts the memory a file will take as it is read. */
+    private static final class Budget {
+        long used;
+
+        void charge(long bytes) throws IOException {
+            used += bytes;
+            if (used > MAX_BYTES) throw new IOException("NBT data too large (over " + (MAX_BYTES >> 20) + " MB in memory)");
+        }
+    }
+
+    /** Smallest memory one element of a list of this type takes. */
+    private static long elementCost(int type) {
+        return switch (type) {
+            case BYTE, SHORT, INT, FLOAT -> 16;
+            case LONG, DOUBLE -> 24;
+            case STRING -> 40;
+            case LIST, COMPOUND -> 48;
+            default -> 32;
+        };
+    }
 
     public record Root(String name, NbtCompound tag) {}
 
@@ -31,7 +54,7 @@ public final class Nbt {
         int type = d.readUnsignedByte();
         if (type != COMPOUND) throw new IOException("Not an NBT file (root tag type " + type + ")");
         String name = d.readUTF();
-        return new Root(name, (NbtCompound) readPayload(d, COMPOUND, 0));
+        return new Root(name, (NbtCompound) readPayload(d, COMPOUND, 0, new Budget()));
     }
 
     public static void write(OutputStream raw, String rootName, NbtCompound tag, boolean gzip) throws IOException {
@@ -66,8 +89,9 @@ public final class Nbt {
         return n;
     }
 
-    private static Object readPayload(DataInputStream d, int type, int depth) throws IOException {
+    private static Object readPayload(DataInputStream d, int type, int depth, Budget budget) throws IOException {
         if (depth > MAX_DEPTH) throw new IOException("NBT nested too deeply");
+        budget.charge(16);
         switch (type) {
             case BYTE: return d.readByte();
             case SHORT: return d.readShort();
@@ -76,16 +100,23 @@ public final class Nbt {
             case FLOAT: return d.readFloat();
             case DOUBLE: return d.readDouble();
             case BYTE_ARRAY: {
-                byte[] a = new byte[arrayLength(d)];
+                int n = arrayLength(d);
+                budget.charge(n);
+                byte[] a = new byte[n];
                 d.readFully(a);
                 return a;
             }
-            case STRING: return d.readUTF();
+            case STRING: {
+                String str = d.readUTF();
+                budget.charge(28L + 2L * str.length());
+                return str;
+            }
             case LIST: {
                 int elem = d.readUnsignedByte();
                 int n = arrayLength(d);
+                budget.charge(n * elementCost(elem));
                 NbtList list = new NbtList(n == 0 && elem == END ? END : elem);
-                for (int i = 0; i < n; i++) list.add(readPayload(d, elem, depth + 1));
+                for (int i = 0; i < n; i++) list.add(readPayload(d, elem, depth + 1, budget));
                 return list;
             }
             case COMPOUND: {
@@ -94,16 +125,21 @@ public final class Nbt {
                     int t = d.readUnsignedByte();
                     if (t == END) return c;
                     String key = d.readUTF();
-                    c.put(key, readPayload(d, t, depth + 1));
+                    budget.charge(32L + 2L * key.length());
+                    c.put(key, readPayload(d, t, depth + 1, budget));
                 }
             }
             case INT_ARRAY: {
-                int[] a = new int[arrayLength(d)];
+                int n = arrayLength(d);
+                budget.charge(4L * n);
+                int[] a = new int[n];
                 for (int i = 0; i < a.length; i++) a[i] = d.readInt();
                 return a;
             }
             case LONG_ARRAY: {
-                long[] a = new long[arrayLength(d)];
+                int n = arrayLength(d);
+                budget.charge(8L * n);
+                long[] a = new long[n];
                 for (int i = 0; i < a.length; i++) a[i] = d.readLong();
                 return a;
             }

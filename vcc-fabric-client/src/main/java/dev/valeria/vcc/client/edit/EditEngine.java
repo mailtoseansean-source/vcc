@@ -50,7 +50,7 @@ public final class EditEngine {
                 j.next++;
                 j.weightDone += Math.max(1, s.weight());
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             finish(j, Journal.Status.FAILED, "Failed at step " + (j.next + 1) + " (" + j.steps.get(j.next).phase() + "): " + e.getMessage()
                     + ". Undo " + j.opId + " puts back what changed.");
             return;

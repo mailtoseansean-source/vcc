@@ -17,7 +17,8 @@ import java.util.Map;
  * foundation block replaces the earth fill.
  */
 public final class Terraform {
-    private static final int FLAGS = Block.UPDATE_CLIENTS;
+    /** No neighbour updates, and no container spills: the backup holds the contents. */
+    static final int FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS;
     private static final int COLUMNS_PER_STEP = 256;
 
     private Terraform() {}
@@ -68,6 +69,8 @@ public final class Terraform {
                 BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
                 for (int[] c : batch) {
                     int x = c[0], z = c[1], from = c[2], to = c[3], lx = c[5], lz = c[6];
+                    int[] range = dev.valeria.vcc.core.terrain.ColumnRange.touched(from, to, sample.topAt(lx, lz), c[4] == 1);
+                    if (range == null || !natural(level, pos, x, z, range)) continue; // something built here since sampling
                     BlockState surface = sample.surfaceAt(lx, lz);
                     if (surface == null || !naturalTop(surface)) surface = Blocks.GRASS_BLOCK.defaultBlockState();
                     BlockState sub = under(surface);
@@ -99,6 +102,41 @@ public final class Terraform {
             }));
         }
         return steps;
+    }
+
+    /** True when every block in the range is natural ground, natural cover or a wild tree, with no block entity. */
+    static boolean natural(net.minecraft.server.level.ServerLevel level, BlockPos.MutableBlockPos pos, int x, int z, int[] range) {
+        for (int y = range[0]; y <= range[1]; y++) {
+            BlockState s = level.getBlockState(pos.set(x, y, z));
+            if (level.getBlockEntity(pos) != null) return false;
+            if (!(Naturalness.naturalGround(s) || Naturalness.naturalCover(s) || Naturalness.wildTree(s))) return false;
+        }
+        return true;
+    }
+
+    /** Lowest and highest y the plan can touch across all its columns, as {low, high}, or null. */
+    public static int[] touchedY(TerrainSampler.Sample sample, BlendPlanner.Plan plan, java.util.function.BiPredicate<Integer, Integer> nearFootprint,
+                                 int[] xzBounds) {
+        var g = sample.grid;
+        Map<Long, Integer> targets = new HashMap<>();
+        for (BlendPlanner.Change c : plan.changes()) targets.put(key(c.x(), c.z()), c.to());
+        int low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
+        for (int lz = 0; lz < g.length(); lz++)
+            for (int lx = 0; lx < g.width(); lx++) {
+                if (!g.known(lx, lz)) continue;
+                int x = g.originX() + lx, z = g.originZ() + lz;
+                Integer to = targets.get(key(x, z));
+                int from = g.ground(lx, lz);
+                int[] r = dev.valeria.vcc.core.terrain.ColumnRange.touched(from, to == null ? from : to, sample.topAt(lx, lz), nearFootprint.test(x, z));
+                if (r == null) continue;
+                low = Math.min(low, r[0]);
+                high = Math.max(high, r[1]);
+                xzBounds[0] = Math.min(xzBounds[0], x);
+                xzBounds[1] = Math.min(xzBounds[1], z);
+                xzBounds[2] = Math.max(xzBounds[2], x);
+                xzBounds[3] = Math.max(xzBounds[3], z);
+            }
+        return low == Integer.MAX_VALUE ? null : new int[]{low, high};
     }
 
     static long key(int x, int z) {

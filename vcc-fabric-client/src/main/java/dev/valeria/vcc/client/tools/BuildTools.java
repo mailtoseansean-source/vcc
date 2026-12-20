@@ -230,7 +230,7 @@ public final class BuildTools {
         boolean[][] fm = mask;
         int[] rots = rotations;
         String gs = gateSide;
-        return ctx.main.call(() -> {
+        Object sampled = ctx.main.call(() -> {
             var noWorld = ToolSupport.requireWorld();
             if (noWorld.isPresent()) return noWorld.get();
             Minecraft mc = Minecraft.getInstance();
@@ -250,7 +250,13 @@ public final class BuildTools {
             }
             Box area = Box.of(x1, 0, z1, x2, 0, z2);
             if (area.sizeX() > 256 || area.sizeZ() > 256) return ToolResult.error("The search area can be at most 256 x 256.");
-            TerrainSampler.Sample sample = TerrainSampler.sample(mc.level, area.minX(), area.minZ(), area.sizeX(), area.sizeZ());
+            return TerrainSampler.sample(mc.level, area.minX(), area.minZ(), area.sizeX(), area.sizeZ());
+        });
+        if (sampled instanceof ToolResult err) return err;
+        TerrainSampler.Sample sample = (TerrainSampler.Sample) sampled;
+        Box area = Box.of(sample.grid.originX(), 0, sample.grid.originZ(), sample.grid.originX() + sample.grid.width() - 1, 0,
+                sample.grid.originZ() + sample.grid.length() - 1);
+        {
             int side = Math.max(fm.length, fm[0].length);
             int stride = Math.max(1, side / 6);
             List<SiteScorer.Candidate> found = SiteScorer.find(sample.grid, fm, gs, rots, stride, top);
@@ -258,6 +264,7 @@ public final class BuildTools {
             o.addProperty("build", label);
             o.addProperty("searched", area.minX() + "," + area.minZ() + " to " + area.maxX() + "," + area.maxZ());
             if (sample.unknownColumns > 0) o.addProperty("unloadedColumnsSkipped", sample.unknownColumns);
+            if (sample.builtColumns > 0) o.addProperty("builtColumnsSkipped", sample.builtColumns);
             JsonArray list = new JsonArray();
             for (SiteScorer.Candidate c : found) {
                 JsonObject j = new JsonObject();
@@ -272,17 +279,26 @@ public final class BuildTools {
             o.add("candidates", list);
             o.addProperty("note", "Lower score is better. Pass x, z, rotation and baseY to place_build.");
             return found.isEmpty() ? ToolResult.error("No site fits in the loaded area. Try a bigger area or move Sean closer.") : ToolResult.text(o.toString());
-        });
+        }
     }
 
     // ------------------------------------------------------------------ editing
+    private static final String PAUSED = "Minecraft is paused (a menu is open, or it paused when Sean switched windows), and edits "
+            + "only run while the game runs. Ask Sean to press F3+P in game (turns off pause on lost focus), then Esc.";
+
+    private static void requireRunning(VccContext ctx) throws Exception {
+        if (ctx.main.call(() -> Minecraft.getInstance().isPaused())) throw new IllegalStateException(PAUSED);
+    }
+
     private static String waitFor(EditJob job, String doneText) throws Exception {
         try {
             EditJob.Result r = job.done().get(WAIT_SECONDS, TimeUnit.SECONDS);
             if (r.status() == Journal.Status.DONE) return doneText;
             throw new IllegalStateException(job.opId() + " " + r.status().name().toLowerCase(Locale.ROOT) + ": " + r.message());
         } catch (java.util.concurrent.TimeoutException e) {
-            return job.opId() + " is still running (" + job.percent() + "%, " + job.phase() + "). Call job_status to wait for it.";
+            boolean paused = Minecraft.getInstance().isPaused();
+            return job.opId() + " is still running (" + job.percent() + "%, " + job.phase() + "). Call job_status to wait for it."
+                    + (paused ? " " + PAUSED : "");
         }
     }
 
@@ -306,9 +322,11 @@ public final class BuildTools {
         BlockState foundation = foundationName.equalsIgnoreCase("earth") ? null : parseBlock(foundationName);
         boolean[][] rotated = Rotations.rotateMask(f.mask(), rot);
         int[] rs = Rotations.rotatedSize(s.sizeX(), s.sizeZ(), rot);
-        int margin = blend ? maxRadius + 3 : 2;
+        int margin = blend ? BlendPlanner.reach(maxRadius) + 2 : 3;
+        requireRunning(ctx);
         WorldAccess.Target t = ctx.main.call(WorldAccess::resolve);
         PlaceStart started = ServerCalls.call(t.server(), () -> {
+            if (EditEngine.current() != null) return PlaceStart.error("Another edit (" + EditEngine.current().opId() + ") is still running. Wait with job_status.");
             TerrainSampler.Sample sample = TerrainSampler.sample(t.level(), x - margin, z - margin, rs[0] + 2 * margin, rs[1] + 2 * margin);
             if (sample.unknownColumns > 0) {
                 String missing = WorldAccess.missingChunks(t.level(), Box.of(x - margin, 0, z - margin, x + rs[0] + margin - 1, 0, z + rs[1] + margin - 1));
@@ -324,35 +342,35 @@ public final class BuildTools {
             int bottomY = baseY - f.groundLayer();
             BlendPlanner.Plan plan = blend ? BlendPlanner.plan(sample.grid, rotated, x, z, baseY - 1, 3, maxRadius, System.nanoTime())
                     : new BlendPlanner.Plan(List.of(), 0, 0, 0, 0);
+            int fx0 = x, fz0 = z;
+            java.util.function.BiPredicate<Integer, Integer> near =
+                    (wx, wz) -> wx >= fx0 - 2 && wz >= fz0 - 2 && wx < fx0 + rs[0] + 2 && wz < fz0 + rs[1] + 2;
+            int[] xz = {x, z, x + rs[0] - 1, z + rs[1] - 1};
+            int[] ys = Terraform.touchedY(sample, plan, near, xz);
             int lowY = bottomY, highY = bottomY + s.sizeY() - 1;
-            int minX = x, minZ = z, maxX = x + rs[0] - 1, maxZ = z + rs[1] - 1;
-            for (BlendPlanner.Change c : plan.changes()) {
-                lowY = Math.min(lowY, Math.min(c.from(), c.to()) - 1);
-                highY = Math.max(highY, Math.max(c.from(), c.to()));
-                minX = Math.min(minX, c.x());
-                maxX = Math.max(maxX, c.x());
-                minZ = Math.min(minZ, c.z());
-                maxZ = Math.max(maxZ, c.z());
+            if (ys != null) {
+                lowY = Math.min(lowY, ys[0]);
+                highY = Math.max(highY, ys[1]);
             }
-            for (int lz = 0; lz < sample.grid.length(); lz++)
-                for (int lx = 0; lx < sample.grid.width(); lx++) {
-                    int wx = sample.grid.originX() + lx, wz = sample.grid.originZ() + lz;
-                    if (wx >= x - 2 && wx <= x + rs[0] + 1 && wz >= z - 2 && wz <= z + rs[1] + 1) highY = Math.max(highY, sample.topAt(lx, lz));
-                }
-            Box box = Box.of(minX - 2, lowY, minZ - 2, maxX + 2, highY, maxZ + 2);
+            int minX = xz[0], minZ = xz[1], maxX = xz[2], maxZ = xz[3];
+            Box box = Box.of(minX, lowY, minZ, maxX, highY, maxZ);
             if (box.volume() > MAX_EDIT_VOLUME) return PlaceStart.error("This placement would touch " + box.volume() + " blocks; the limit is " + MAX_EDIT_VOLUME + ".");
             ToolResult bad = WorldAccess.heightError(t.level(), box);
             if (bad != null) return PlaceStart.error(bad.firstText());
             Journal.Op op = t.journal().begin("place", t.level().dimension().identifier().toString(), box,
                     s.name() + " at " + x + " " + baseY + " " + z + " rotation " + rot);
+            EditJob job;
+            try {
             List<EditJob.Step> steps = new ArrayList<>(Backups.captureSteps(box, t.journal().backupDir(op.id())));
-            int fx = x, fz = z;
             steps.addAll(Terraform.steps(sample, plan,
-                    (wx, wz) -> wx >= fx && wz >= fz && wx < fx + rs[0] && wz < fz + rs[1] && rotated[wx - fx][wz - fz],
-                    (wx, wz) -> wx >= fx - 2 && wz >= fz - 2 && wx < fx + rs[0] + 2 && wz < fz + rs[1] + 2, foundation));
+                    (wx, wz) -> wx >= fx0 && wz >= fz0 && wx < fx0 + rs[0] && wz < fz0 + rs[1] && rotated[wx - fx0][wz - fz0], near, foundation));
             steps.addAll(Placement.pasteSteps(s, x, bottomY, z, rot, includeAir));
-            EditJob job = new EditJob(op.id(), "placing " + s.name(), t.level(), t.journal(), steps);
+            job = new EditJob(op.id(), "placing " + s.name(), t.level(), t.journal(), steps);
             EditEngine.start(job);
+            } catch (Exception e) {
+                t.journal().finish(op.id(), Journal.Status.FAILED, 0);
+                throw e;
+            }
             StringBuilder b = new StringBuilder();
             b.append(op.id()).append(": placing ").append(s.name()).append(" with its ground layer at y=").append(baseY)
                     .append(", north-west corner ").append(x).append(' ').append(z).append(", rotation ").append(rot);
@@ -362,6 +380,7 @@ public final class BuildTools {
             var unknown = Placement.unknownIds(s);
             if (!unknown.isEmpty()) b.append(" Unknown block ids (left as air unless the game upgrades them): ").append(unknown).append('.');
             if (s.entityCount() > 0) b.append(' ').append(s.entityCount()).append(" entities in the file were skipped.");
+            if (sample.builtColumns > 0) b.append(' ').append(sample.builtColumns).append(" columns nearby hold player-made blocks; the terrain work left them alone.");
             return new PlaceStart(null, job, b.toString());
         });
         if (started.error() != null) return ToolResult.error(started.error());
@@ -398,7 +417,7 @@ public final class BuildTools {
                 for (int yy = p.y(); yy < p.y() + p.h(); yy++)
                     for (int zz = p.z(); zz < p.z() + p.l(); zz++)
                         for (int xx = p.x(); xx < p.x() + p.w(); xx++)
-                            level.setBlock(pos.set(box.minX() + xx, box.minY() + yy, box.minZ() + zz), state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
+                            level.setBlock(pos.set(box.minX() + xx, box.minY() + yy, box.minZ() + zz), state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS);
             }));
         }
         return startEdit(ctx, "fill", box, args.get("block").getAsString() + " in " + box, "filling", steps);
@@ -406,23 +425,31 @@ public final class BuildTools {
 
     private static ToolResult startEdit(VccContext ctx, String kind, Box box, String summary, String label, List<EditJob.Step> work) throws Exception {
         if (box.volume() > MAX_EDIT_VOLUME) return ToolResult.error("The box holds " + box.volume() + " blocks; the limit is " + MAX_EDIT_VOLUME + ". Split it.");
+        requireRunning(ctx);
         WorldAccess.Target t = ctx.main.call(WorldAccess::resolve);
         EditJob job = ServerCalls.call(t.server(), () -> {
+            if (EditEngine.current() != null) throw new IllegalStateException("Another edit (" + EditEngine.current().opId() + ") is still running. Wait with job_status.");
             ToolResult bad = WorldAccess.heightError(t.level(), box);
             if (bad != null) throw new IllegalArgumentException(bad.firstText());
             String missing = WorldAccess.missingChunks(t.level(), box);
             if (missing != null) throw new IllegalArgumentException(missing);
             Journal.Op op = t.journal().begin(kind, t.level().dimension().identifier().toString(), box, summary);
-            List<EditJob.Step> steps = new ArrayList<>(Backups.captureSteps(box, t.journal().backupDir(op.id())));
-            steps.addAll(work);
-            EditJob j = new EditJob(op.id(), label, t.level(), t.journal(), steps);
-            EditEngine.start(j);
-            return j;
+            try {
+                List<EditJob.Step> steps = new ArrayList<>(Backups.captureSteps(box, t.journal().backupDir(op.id())));
+                steps.addAll(work);
+                EditJob j = new EditJob(op.id(), label, t.level(), t.journal(), steps);
+                EditEngine.start(j);
+                return j;
+            } catch (Exception e) {
+                t.journal().finish(op.id(), Journal.Status.FAILED, 0);
+                throw e;
+            }
         });
         return ToolResult.text(waitFor(job, job.opId() + " done: " + summary + ". Undo with undo {\"op\":\"" + job.opId() + "\"}."));
     }
 
     private static ToolResult undo(VccContext ctx, JsonObject args) throws Exception {
+        requireRunning(ctx);
         WorldAccess.Target t = ctx.main.call(WorldAccess::resolve);
         Journal.Op op = args.has("op") ? t.journal().get(args.get("op").getAsString()) : t.journal().lastUndoable();
         if (op == null) return ToolResult.error(args.has("op") ? "No operation " + args.get("op").getAsString() + " in this world." : "Nothing to undo.");
@@ -438,7 +465,8 @@ public final class BuildTools {
             EditEngine.start(j);
             return j;
         });
-        return ToolResult.text(waitFor(job, op.id() + " undone: the area is back to how it was before (" + op.summary() + ")."));
+        return ToolResult.text(waitFor(job, op.id() + " undone: the area is back to how it was before (" + op.summary()
+                + "). Anything Sean changed there by hand since then was overwritten too."));
     }
 
     private static ToolResult listOps(VccContext ctx) throws Exception {

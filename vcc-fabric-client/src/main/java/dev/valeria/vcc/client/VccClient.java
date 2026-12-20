@@ -89,6 +89,18 @@ public final class VccClient implements ClientModInitializer {
         });
     }
 
+    private static boolean approved(VccContext ctx, ToolDefinition def, com.google.gson.JsonObject args) throws Exception {
+        String what = def.name() + (args.size() == 0 ? "" : " " + args);
+        if (what.length() > 160) what = what.substring(0, 157) + "...";
+        dev.valeria.vcc.core.safety.Confirmations.Pending p = ctx.confirmations.create(what);
+        ctx.main.run(() -> RunCommandTool.showPrompt(p));
+        try {
+            return p.decision().get(65, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return false;
+        }
+    }
+
     /** One grey chat line per world-changing call, so Sean sees what Claude is doing. */
     private static void echo(ToolDefinition def, com.google.gson.JsonObject args) {
         String what = args.has("command") && args.get("command").isJsonPrimitive() ? "/" + args.get("command").getAsString().replaceFirst("^/", "")
@@ -107,8 +119,13 @@ public final class VccClient implements ClientModInitializer {
             if (!def.readOnly()) echo(def, args);
             ToolResult r;
             try {
-                r = handler.call(args);
-            } catch (Exception e) {
+                // With auto mode off, every world-changing tool asks first (run_command asks inside, per command).
+                if (def.destructive() && !def.name().equals("run_command") && !ctx.autoApproved() && !approved(ctx, def, args)) {
+                    r = ToolResult.error("Sean denied " + def.name() + ", or didn't answer within 60 s. Nothing was changed.");
+                } else {
+                    r = handler.call(args);
+                }
+            } catch (Throwable e) {
                 r = ToolResult.error(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             }
             ctx.opsLog.append(def.name(), args, (r.isError() ? "error: " : "ok: ") + r.firstText());

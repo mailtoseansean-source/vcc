@@ -13,7 +13,15 @@ public final class BlendPlanner {
 
     public record Plan(List<Change> changes, long raised, long lowered, int maxRaise, int maxCut) {}
 
+    /** The most the noise can stretch the radius. */
+    public static final double MAX_STRETCH = 1.35;
+
     private BlendPlanner() {}
+
+    /** No change lies farther than this from the footprint, so sample at least this far around it. */
+    public static int reach(int maxRadius) {
+        return (int) Math.ceil(maxRadius * MAX_STRETCH) + 1;
+    }
 
     /**
      * @param mask      the footprint as it will stand (already rotated), mask[x][z]

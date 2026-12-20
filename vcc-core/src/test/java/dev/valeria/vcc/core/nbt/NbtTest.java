@@ -60,4 +60,28 @@ public class NbtTest {
         assertEquals(0, c.getList("nope").size());
         assertTrue(c.getCompound("nope").isEmpty());
     }
+
+    // Review 7: a tiny gzip file must not be able to exhaust memory.
+    @Test
+    public void hugeListOfEmptyCompoundsIsRejectedQuickly() throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream d = new java.io.DataOutputStream(new java.util.zip.GZIPOutputStream(bytes))) {
+            d.writeByte(Nbt.COMPOUND);
+            d.writeUTF("");
+            d.writeByte(Nbt.LIST);
+            d.writeUTF("bomb");
+            d.writeByte(Nbt.COMPOUND);
+            d.writeInt(60_000_000);
+            byte[] zeros = new byte[1 << 20];
+            for (int i = 0; i < 58; i++) d.write(zeros);
+        }
+        long start = System.nanoTime();
+        try {
+            Nbt.read(new ByteArrayInputStream(bytes.toByteArray()));
+            fail("expected the size budget to stop it");
+        } catch (java.io.IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("too large"));
+        }
+        assertTrue("took too long", System.nanoTime() - start < 5_000_000_000L);
+    }
 }

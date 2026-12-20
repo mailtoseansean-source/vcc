@@ -9,6 +9,7 @@ import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.structure.templatesystem.LiquidSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 
@@ -59,7 +60,8 @@ public final class Backups {
                 if (!Files.isRegularFile(file)) return; // a cancelled backup never wrote this piece: nothing was changed there
                 CompoundTag tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
                 StructureTemplate t = level.getServer().getStructureManager().readStructure(tag);
-                t.placeInWorld(level, pos, pos, new StructurePlaceSettings().setIgnoreEntities(true), RandomSource.create(), Block.UPDATE_CLIENTS);
+                t.placeInWorld(level, pos, pos, new StructurePlaceSettings().setIgnoreEntities(true).setLiquidSettings(LiquidSettings.IGNORE_WATERLOGGING),
+                        RandomSource.create(), Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS);
             }));
         }
         return steps;
