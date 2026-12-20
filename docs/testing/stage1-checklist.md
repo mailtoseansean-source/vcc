@@ -26,7 +26,7 @@ Nothing in this list has been run yet. CI only proves the mod compiles and the c
 
 ## Placement (stage 2+3 slice)
 
-Run in a single-player world with cheats on, in creative.
+Run on a COPY of a single-player world with cheats on, in creative.
 
 | # | Check | Expected | Result |
 |---|---|---|---|
@@ -40,3 +40,7 @@ Run in a single-player world with cheats on, in creative.
 | P8 | `inspect_build` | Four corner views and one from above; player returns to the start | not run |
 | P9 | `fill_box` 32x10x32 of minecraft:air underground, then `undo` | Space dug out, then filled back | not run |
 | P10 | Any edit tool on a server, or in a world with cheats off | Clear refusal, nothing changes | not run |
+| P1b | `/vcc auto off`, then `fill_box` | Allow/Deny prompt in chat first | not run |
+| P11 | A chest with items inside the blend ring of a `place_build`, then `undo` | Chest untouched (or restored with the same items); no items on the ground | not run |
+| P12 | `place_build` next to a small house and a hedge | House and hedge untouched; reply says columns were left alone | not run |
+| P13 | `place_build` with the game alt-tabbed and pause on lost focus on | Refuses with the F3+P hint | not run |

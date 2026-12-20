@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "vcc",
   "display_name": "VCC Toolkit (Minecraft)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Connects Claude to your running Minecraft 1.21.11 game through the VCC Fabric mod.",
   "long_description": "Needs the VCC Development Toolkit mod (vcc-fabric-client) in your Fabric 1.21.11 profile. Start Minecraft first; the mod listens on 127.0.0.1 only and checks a secret token. World-changing commands ask you in game with Allow/Deny. Press End in game to block Claude at once.",
   "author": {
@@ -23,7 +23,17 @@
     {"name": "get_heightmap", "description": "Ground height, surface block and water depth over an area"},
     {"name": "recent_messages", "description": "Recent chat and command feedback"},
     {"name": "run_command", "description": "Runs a command as you; world changes ask first"},
-    {"name": "take_screenshot", "description": "Captures the game view"}
+    {"name": "take_screenshot", "description": "Captures the game view"},
+    {"name": "list_schematics", "description": "Your schematic files"},
+    {"name": "inspect_schematic", "description": "Size, footprint and gate of a schematic"},
+    {"name": "find_sites", "description": "Natural spots for a build"},
+    {"name": "place_build", "description": "Places a build and blends the terrain (undoable)"},
+    {"name": "paste_schematic", "description": "Pastes a schematic exactly (undoable)"},
+    {"name": "fill_box", "description": "Fills or clears a box (undoable)"},
+    {"name": "undo", "description": "Reverts an edit"},
+    {"name": "list_operations", "description": "Edits made in this world"},
+    {"name": "job_status", "description": "Waits for a running edit"},
+    {"name": "inspect_build", "description": "Screenshots of a build from five angles"}
   ],
   "compatibility": {
     "platforms": ["win32", "darwin", "linux"],
