@@ -182,6 +182,8 @@ public final class WorkbenchTools {
         cmd.addAll(flags);
         cmd.add(GRADLE_HEAP);
         if (!flags.contains("--console=plain")) cmd.add("--console=plain");
+        // A daemon would outlive the job, escaping its time limit and the emergency stop.
+        if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
         Job job;
         try {
             job = runner.start("gradle", cmd, project, Map.of("JAVA_HOME", java.get().toString(), "GRADLE_OPTS", "-Xmx256m"), BUILD_LIMIT);

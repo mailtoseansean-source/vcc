@@ -84,6 +84,7 @@ public class WorkbenchToolsTest {
         assertTrue(asked.get(0).contains("build.gradle"));
         assertTrue(out, out.contains("DONE"));
         assertTrue(out, out.contains("ARGS build --stacktrace"));
+        assertTrue("no daemon may outlive the job", out.contains("--no-daemon"));
         assertTrue(out, out.contains("JAVA_HOME=" + tmp.getRoot().toPath().toRealPath().resolve("jdk-21")));
         assertTrue(out, out.contains("builds"));
         try (var s = Files.walk(root.resolve("builds/relic"))) {
