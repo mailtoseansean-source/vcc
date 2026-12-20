@@ -85,4 +85,36 @@ probe net.minecraft.network.chat.contents.TranslatableContents 'getKey|getArgs'
 probe net.minecraft.util.StringUtil 'isAllowedChatCharacter'
 probe net.minecraft.client.player.LocalPlayer 'isSpectator|isCreative'
 probe net.minecraft.world.entity.player.Player 'isSpectator'
+echo; echo "== stage 3 editing APIs"
+probe net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate 'placeInWorld|fillFromWorld|save\(|load\(|getSize|StructureTemplate\(|filterBlocks|getBoundingBox'
+probe net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager 'readStructure|getOrCreate|get\('
+probe net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings
+probe net.minecraft.nbt.NbtIo 'readCompressed|writeCompressed|read\(|write\('
+probe net.minecraft.nbt.NbtAccounter 'unlimitedHeap|create'
+probe net.minecraft.server.MinecraftServer 'getStructureManager|getWorldData|getLevel\(|overworld|getWorldPath|getPlayerList|isSameThread|execute|submit|getProfilePermissions|registryAccess|getFunctionCompilationPermissions'
+probe net.minecraft.client.server.IntegratedServer 'class|isPublished'
+probe net.minecraft.world.level.storage.WorldData 'isAllowCommands|getLevelName|isHardcore'
+probe net.minecraft.world.level.storage.LevelResource 'ROOT|LevelResource\('
+probe net.minecraft.server.level.ServerLevel 'setBlock|getBlockState|getHeight|hasChunk|getChunkSource|isLoaded|registryAccess|getBlockEntity|dimension\(\)|getServer'
+probe net.minecraft.world.level.Level 'setBlock|removeBlock|destroyBlock'
+probe net.minecraft.world.level.block.Block 'UPDATE_'
+probe net.minecraft.world.level.block.Rotation
+probe net.minecraft.world.level.block.Mirror
+probe net.minecraft.util.RandomSource 'create'
+probe net.minecraft.commands.arguments.blocks.BlockStateParser 'parseForBlock|BlockResult|parseForTesting'
+probe 'net.minecraft.commands.arguments.blocks.BlockStateParser$BlockResult'
+probe net.minecraft.core.Registry 'asLookup|getOrThrow|get\(|wrapAsHolder'
+probe net.minecraft.core.HolderLookup 'class|lookup'
+probe net.minecraft.server.players.PlayerList 'isOp|getPlayer\(|getOps'
+probe net.minecraft.server.level.ServerPlayer 'permissions|getGameProfile|nameAndId'
+probe net.minecraft.server.permissions.PermissionSet
+probe net.minecraft.server.permissions.Permissions
+probe net.minecraft.server.permissions.Permission
+probe net.minecraft.world.level.block.state.BlockState 'rotate|mirror'
+probe net.minecraft.world.level.block.state.BlockBehaviour\$BlockStateBase 'rotate|mirror|getBlock\(|hasBlockEntity|canSurvive|isSolidRender|isFaceSturdy'
+probe net.minecraft.world.level.block.Blocks ' AIR| DIRT| GRASS_BLOCK| STONE'
+probe net.minecraft.network.chat.Component 'translatable'
+probe net.minecraft.client.gui.Gui 'setOverlayMessage|getChat'
+probe net.minecraft.world.level.biome.Biome 'class'
+probe net.minecraft.world.level.LevelReader 'getBiome'
 exit 0
