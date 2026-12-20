@@ -43,8 +43,12 @@ public final class SetupFiles {
         Optional<ModContainer> mod = FabricLoader.getInstance().getModContainer("vcc");
         if (mod.isEmpty()) return null;
         Path source = null;
-        for (Path p : mod.get().getOrigin().getPaths()) {
-            if (p.toString().endsWith(".jar")) source = p;
+        try {
+            for (Path p : mod.get().getOrigin().getPaths()) {
+                if (p.toString().endsWith(".jar")) source = p;
+            }
+        } catch (UnsupportedOperationException nested) {
+            return null; // loaded from inside another jar
         }
         if (source == null) return null; // running from an IDE: no jar
         Path target = home().resolve("vcc-bridge.jar");
