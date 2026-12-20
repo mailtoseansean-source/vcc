@@ -9,14 +9,26 @@ import java.util.Optional;
 /** Emergency stop: on while a file named STOP sits in the VCC folder. Sean deletes it to resume. */
 public final class StopSwitch {
     public static final String MESSAGE = "Emergency stop is on. Delete VCC\\STOP to resume.";
+    private final Path root;
     private final Path file;
 
     public StopSwitch(Path root) {
+        this.root = root;
         this.file = root.resolve("STOP");
     }
 
+    /** A file named STOP, or STOP.something (Explorer's "New Text Document" makes STOP.txt), in any letter case. */
     public boolean isOn() {
-        return Files.exists(file);
+        if (Files.exists(file)) return true;
+        try (var s = Files.newDirectoryStream(root, "*")) {
+            for (Path p : s) {
+                String n = p.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                if (n.equals("stop") || n.startsWith("stop.")) return true;
+            }
+        } catch (IOException e) {
+            return false;
+        }
+        return false;
     }
 
     public Optional<String> blockReason() {

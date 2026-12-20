@@ -23,6 +23,19 @@ public class StopSwitchTest {
         assertEquals("Emergency stop is on. Delete VCC\\STOP to resume.", s.blockReason().orElseThrow());
     }
 
+    @Test public void stopTxtFromExplorerAlsoCounts() throws Exception {
+        Files.writeString(tmp.getRoot().toPath().resolve("STOP.txt"), "");
+        assertTrue(new StopSwitch(tmp.getRoot().toPath()).isOn());
+        Files.writeString(tmp.getRoot().toPath().resolve("stop.TXT"), "");
+        Files.delete(tmp.getRoot().toPath().resolve("STOP.txt"));
+        assertTrue(new StopSwitch(tmp.getRoot().toPath()).isOn());
+    }
+
+    @Test public void unrelatedFilesDontCount() throws Exception {
+        Files.writeString(tmp.getRoot().toPath().resolve("STOPWATCH.txt"), "");
+        assertFalse(new StopSwitch(tmp.getRoot().toPath()).isOn());
+    }
+
     @Test public void turnOnWritesTheFileWithTheReason() throws Exception {
         StopSwitch s = new StopSwitch(tmp.getRoot().toPath());
         s.turnOn("runaway build");

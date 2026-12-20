@@ -26,6 +26,22 @@ public class StartupChecksTest {
         assertTrue(StartupChecks.isElevated("Mandatory Label\\System Mandatory Level Label S-1-16-16384"));
     }
 
+    @Test public void integrityMustBeProvenMediumOrLow() {
+        assertTrue(StartupChecks.integrityOk(0, MEDIUM));
+        assertFalse(StartupChecks.integrityOk(0, HIGH));
+        assertFalse("garbage output fails closed", StartupChecks.integrityOk(0, "ERROR: something broke"));
+        assertFalse("non-zero exit fails closed", StartupChecks.integrityOk(1, MEDIUM));
+    }
+
+    @Test public void rootFolderMustBeAPlainWorkspace() throws Exception {
+        java.nio.file.Path home = java.nio.file.Path.of(System.getProperty("user.home"));
+        assertTrue(StartupChecks.rootProblem(java.nio.file.Path.of("/")).isPresent());
+        assertTrue(StartupChecks.rootProblem(home).isPresent());
+        assertTrue(StartupChecks.rootProblem(java.nio.file.Path.of("/definitely/missing/vcc")).isPresent());
+        java.nio.file.Path ok = java.nio.file.Files.createTempDirectory("vcc-root");
+        assertTrue(StartupChecks.rootProblem(ok).isEmpty());
+    }
+
     @Test public void claudeAncestorFoundByExecutableName() {
         assertTrue(StartupChecks.hasClaudeAncestor(List.of("C:\\Program Files\\nodejs\\node.exe",
                 "C:\\Users\\mailt\\AppData\\Local\\AnthropicClaude\\app-1.0\\Claude.exe")));

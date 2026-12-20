@@ -11,46 +11,106 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
-/** SHA-256 of every file that controls what a Gradle build runs. Source files are left out. */
+/**
+ * SHA-256 of every file that controls what a Gradle build runs: build scripts in any letter case, applied scripts,
+ * the wrapper, version catalogs, buildSrc and included builds (their code too). Ordinary source code is left out.
+ */
 public final class BuildFingerprint {
-    private static final Set<String> SKIP_DIRS = Set.of("build", ".gradle", ".git", ".idea", "run", "node_modules", "out");
+    private static final Set<String> SKIP_DIRS = Set.of("build", ".gradle", ".git", ".idea", "node_modules", ".gradle-home");
+    private static final String[] SCRIPT_ENDINGS = {".gradle", ".gradle.kts", ".kts", ".groovy", ".toml", ".bat", ".cmd", ".sh", ".ps1"};
 
     private BuildFingerprint() {}
 
     /** Relative path (with /) to SHA-256 hex, sorted. */
     public static Map<String, String> files(Path project) throws IOException {
+        Path projectReal = project.toRealPath();
         Map<String, String> out = new TreeMap<>();
         Files.walkFileTree(project, new SimpleFileVisitor<>() {
-            @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) {
+            @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) throws IOException {
                 if (dir.equals(project)) return FileVisitResult.CONTINUE;
-                String name = dir.getFileName().toString();
+                // Never follow a link or junction out of the project.
+                if (a.isSymbolicLink() || a.isOther() || !dir.toRealPath().startsWith(projectReal)) return FileVisitResult.SKIP_SUBTREE;
+                String name = lower(dir.getFileName().toString());
                 if (SKIP_DIRS.contains(name)) return FileVisitResult.SKIP_SUBTREE;
-                String rel = rel(project, dir);
-                // Plain src folders hold code, not build logic; buildSrc's do.
-                if (name.equals("src") && !rel.startsWith("buildSrc/")) return FileVisitResult.SKIP_SUBTREE;
+                if (name.equals("src") && !isBuildLogic(project, dir.getParent())) return FileVisitResult.SKIP_SUBTREE;
                 return FileVisitResult.CONTINUE;
             }
 
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
+                if (!a.isRegularFile()) return FileVisitResult.CONTINUE;
                 String rel = rel(project, file);
-                if (isBuildFile(rel)) out.put(rel, sha256(Files.readAllBytes(file)));
+                if (isBuildFile(rel) || insideBuildLogicSource(project, file)) out.put(rel, sha256(Files.readAllBytes(file)));
                 return FileVisitResult.CONTINUE;
             }
         });
         return out;
     }
 
+    /** init.d scripts, init.gradle(.kts) and gradle.properties of a Gradle user home, keyed "<gradle-home>/...". */
+    public static Map<String, String> gradleHomeFiles(Path home) throws IOException {
+        Map<String, String> out = new TreeMap<>();
+        if (!Files.isDirectory(home)) return out;
+        try (var s = Files.list(home)) {
+            for (Path f : s.toList()) {
+                String n = lower(f.getFileName().toString());
+                if (Files.isRegularFile(f) && (n.equals("gradle.properties") || n.equals("init.gradle") || n.equals("init.gradle.kts"))) {
+                    out.put("<gradle-home>/" + f.getFileName(), sha256(Files.readAllBytes(f)));
+                }
+            }
+        }
+        Path init = home.resolve("init.d");
+        if (Files.isDirectory(init)) {
+            try (var s = Files.walk(init)) {
+                for (Path f : s.filter(Files::isRegularFile).toList()) {
+                    out.put("<gradle-home>/" + rel(home, f), sha256(Files.readAllBytes(f)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** True when the folder has its own settings.gradle or settings.gradle.kts, in any letter case. */
+    public static boolean hasSettingsFile(Path dir) throws IOException {
+        if (!Files.isDirectory(dir)) return false;
+        try (var s = Files.list(dir)) {
+            return s.anyMatch(f -> {
+                String n = lower(f.getFileName().toString());
+                return Files.isRegularFile(f) && (n.equals("settings.gradle") || n.equals("settings.gradle.kts"));
+            });
+        }
+    }
+
     static boolean isBuildFile(String rel) {
-        String name = rel.substring(rel.lastIndexOf('/') + 1);
-        return rel.startsWith("buildSrc/")
-                || name.endsWith(".gradle") || name.endsWith(".gradle.kts")
-                || name.equals("gradle.properties") || name.equals("gradlew") || name.equals("gradlew.bat")
-                || rel.startsWith("gradle/wrapper/")
-                || (rel.startsWith("gradle/") && (name.endsWith(".toml") || name.endsWith(".properties")));
+        String lowerRel = lower(rel);
+        String name = lowerRel.substring(lowerRel.lastIndexOf('/') + 1);
+        if (name.equals("gradlew") || name.equals("gradle.properties")) return true;
+        if (lowerRel.startsWith("gradle/")) return true; // wrapper jar and properties, catalogs, applied scripts
+        for (String e : SCRIPT_ENDINGS) if (name.endsWith(e)) return true;
+        return false;
+    }
+
+    /** buildSrc, or an included build (a folder below the project root with its own settings file). */
+    private static boolean isBuildLogic(Path project, Path dir) throws IOException {
+        for (Path d = dir; d != null && d.startsWith(project) && !d.equals(project); d = d.getParent()) {
+            if (lower(d.getFileName().toString()).equals("buildsrc") || hasSettingsFile(d)) return true;
+        }
+        return false;
+    }
+
+    private static boolean insideBuildLogicSource(Path project, Path file) throws IOException {
+        for (Path d = file.getParent(); d != null && d.startsWith(project) && !d.equals(project); d = d.getParent()) {
+            if (lower(d.getFileName().toString()).equals("src")) return isBuildLogic(project, d.getParent());
+        }
+        return false;
+    }
+
+    private static String lower(String s) {
+        return s.toLowerCase(Locale.ROOT);
     }
 
     public static String hash(Map<String, String> files) {

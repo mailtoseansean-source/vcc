@@ -35,6 +35,32 @@ public class RedactorTest {
                 "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9w");
     }
 
+    @Test public void hidesMoreSecretShapes() {
+        hidden("cloning https://sean:hunter22@github.com/x.git", "hunter22");
+        hidden("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U ok",
+                "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U");
+        hidden("MODRINTH_TOKEN mrp_AbCdEf123456GhIjKl7890", "mrp_AbCdEf123456GhIjKl7890");
+        hidden("key sk_live_51Habcdefghijklmnop", "sk_live_51Habcdefghijklmnop");
+        hidden("slack xoxb-1234-5678-abcdefghij", "xoxb-1234-5678-abcdefghij");
+        hidden("aws AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE");
+        hidden("--password hunter2", "hunter2");
+        hidden("password hunter3", "hunter3");
+    }
+
+    @Test(timeout = 3000) public void longHostileLinesStayFast() {
+        StringBuilder a = new StringBuilder();
+        while (a.length() < 200_000) a.append("token");
+        Redactor.redact(a.toString());
+        Redactor.redact("a".repeat(200_000));
+        Redactor.redact("password=".repeat(20_000));
+    }
+
+    @Test public void cutsVeryLongLines() {
+        String out = Redactor.redact("x".repeat(10_000));
+        assertTrue(out.length() < 5_000);
+        assertTrue(out.endsWith("(line cut)"));
+    }
+
     @Test public void leavesOrdinaryBuildOutputAlone() {
         String line = "> Task :vcc-core:compileJava UP-TO-DATE  BUILD SUCCESSFUL in 4s (12 actionable tasks)";
         assertEquals(line, Redactor.redact(line));

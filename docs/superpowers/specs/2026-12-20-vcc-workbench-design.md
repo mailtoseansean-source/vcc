@@ -124,19 +124,21 @@ VCC/
 
 | Requirement | How | Stage |
 |---|---|---|
-| Never run as administrator | At startup the helper checks its own token (`whoami /groups` shows the High Mandatory Level SID S-1-16-12288 when elevated) and exits if elevated | 1 |
-| Authenticated local connection | stdio only: no port, so no other program can connect to a running helper. Startup also checks that the parent process is the Claude app and refuses otherwise unless `--allow-any-parent` is given for tests | 1 |
+| Never run as administrator | At startup the helper runs `%SystemRoot%\System32\whoami.exe /groups` and continues only on exit 0 with the Medium (S-1-16-8192) or Low SID present and no High or System SID. Anything else counts as elevated (fails closed) | 1 |
+| Local connection limited to the launching program | stdio only: no port, so no other program can talk to a running helper. Startup also requires an ancestor process whose name contains `claude` (a name check, not authentication: any program with that name passes) unless `--allow-any-parent` is given for tests | 1 |
 | No secrets in logs | Log writer redacts token, password, key, secret and Authorization values, GitHub token shapes and long base64 strings before writing | 1 |
-| Emergency stop | `emergency_stop` tool, plus a `STOP` file in the workspace root that Sean can create (desktop shortcut). Kills every job and server process tree; refuses new jobs until Sean deletes the file | 1 |
+| Emergency stop | `emergency_stop` tool, plus a `STOP` or `STOP.<anything>` file (e.g. `STOP.txt`) in the workspace root. Kills every job's process tree within about 2 s; refuses new jobs until Sean deletes the file. Requests run in parallel, so the stop isn't stuck behind a build or an open Allow window. Children that detached from a tree can survive until stage 3 | 1 |
 | Time limits | Every job has a wall-clock limit (builds 20 min, commands 5 min, servers until stopped); the whole process tree is killed when it runs out | 1 |
-| Memory limits | Java processes get `-Xmx` (servers) and `org.gradle.jvmargs` heap limits | 1 |
+| Memory limits | Gradle `-Xmx3g`; every other JVM a build starts gets `JAVA_TOOL_OPTIONS=-Xmx2g` as a default (a build script can raise it); servers get `-Xmx`. Hard caps are stage 3 | 1 |
 | Hard CPU and memory caps | Windows Job Objects (per-job CPU rate and memory ceiling, kill-on-close). Needs native calls (JNA library) | 3, ask first |
-| Approval for unfamiliar or changed build scripts | The helper hashes each project's build files (`*.gradle*`, `gradle.properties`, `gradle/wrapper/*`, `gradlew*`, `buildSrc/**`, `gradle/*.toml`). First run or any change opens Allow/Deny listing the files. Approved hashes are stored per project | 1 |
+| Approval for unfamiliar or changed build scripts | The helper hashes, in any letter case: build and settings scripts, `*.kts`/`*.groovy`/`*.toml`/`*.bat`/`*.cmd`/`*.sh`/`*.ps1` anywhere outside build output and code `src` folders, everything under `gradle/`, `gradlew`, `gradle.properties`, all of `buildSrc` and of included builds (folders with their own settings file), and the workspace Gradle home's `init.d`, `init.gradle*` and `gradle.properties`. First run or any change opens Allow/Deny with the changed files and their first lines. The hash is taken again after Allow; a change in between refuses the build. Projects need their own settings file (else Gradle searches parent folders). Task names can't be options. Not covered: project code and tests (they run as part of the build), `apply from:` URLs, `-SNAPSHOT` and `+` dependency versions (stage 2) | 1 |
 | Approval for new dependencies | Gradle dependency verification metadata or lock files; a change asks first | 2 |
 | Approval for downloaded programs | Downloads are hashed; a jar runs only after Sean allowed that exact hash. Paper jars are checked against PaperMC's published SHA-256 | 2 |
 | Stable jars kept | CI: only `vcc-stage1` updates `dev`; branches publish `build-<branch>`; stable versions get their own tag (`v0.2.0`) and are never replaced. Local: built jars copied to `builds/<project>/<version>-<time>/`, never overwritten | 1 (CI), 2 (tag, ask) |
-| Organized outputs | After each build: jars to `builds/<project>/<version>-<time>/`, test reports to `test-results/<project>/<time>/`, the job log beside them | 1 |
+| Organized outputs | After each successful build: jars written during that build to `builds/<project>/<version>-<time>/`, test reports to `test-results/<project>/<time>/`. Never overwritten. Builds use `GRADLE_USER_HOME=VCC\.gradle-home`, so caches stay in the workspace | 1 |
 | Test servers can't reach Valeria | `server-ip=127.0.0.1`, no proxy or BungeeCord/Velocity forwarding, RCON and query off, plugins only from the workspace. `server_check` reports listening addresses and scans configs for any non-local host | 2 |
+| Output limits | Lines cut at 4,096 characters, each job log capped at 50 MB (the rest is read and dropped), tails read from the end of the file and capped at 8,000 characters | 1 |
+| Windows path tricks | Refused: absolute, drive-relative, UNC and device paths, names ending in a dot or space, `:` (streams), device names (CON, NUL, COM1...), 8.3 short names; links and junctions are never followed out of the workspace or a project | 1 |
 | Never weaken Windows security | `request_command` refuses, even after Allow, commands that change Defender, firewall, UAC, execution policy, boot settings or HKLM | 1 |
 | Real process isolation | See "Isolation limits" | 3 |
 
@@ -145,6 +147,9 @@ VCC/
 Without administrator rights, Windows gives no full sandbox to a normal program: nothing in stages 1 and 2 stops a
 build script from reading files or using the network as Sean's user account. What is possible:
 
+- Process trees: jobs are killed as trees built from parent process IDs. A child that detached (its parent exited first) can
+  survive a cancel, time limit or stop, and a hard kill of the helper itself skips its cleanup. Job Objects in stage 3
+  close both gaps.
 - Stage 1 and 2: confinement by design (only listed jobs, paths checked, approval for changed build scripts and
   unknown programs, time and heap limits, kill trees). This is policy enforcement, not a sandbox.
 - Stage 3, write confinement (to test, then ask): run jobs at Windows' Low integrity level. A Low process can't write

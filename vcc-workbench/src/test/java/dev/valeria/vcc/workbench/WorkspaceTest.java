@@ -49,6 +49,26 @@ public class WorkspaceTest {
         new Workspace(root).resolve("link/file.txt");
     }
 
+    @Test public void refusesWindowsTrickNames() throws Exception {
+        for (String bad : new String[]{"mods/foo.", "mods/foo ", "mods/CON", "mods/nul.txt", "mods/a:b", "mods/COM1", "mods/x::$DATA",
+                "C:foo", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "mods/~1"}) {
+            try {
+                ws().resolve(bad);
+                fail("accepted " + bad);
+            } catch (WorkbenchException expected) {
+                // refused
+            }
+        }
+        for (String bad : new String[]{"NUL", "con", "foo.", "...", "LPT9"}) {
+            try {
+                ws().projectDir(bad);
+                fail("accepted project " + bad);
+            } catch (WorkbenchException expected) {
+                // refused
+            }
+        }
+    }
+
     @Test public void initCreatesMissingLayoutFoldersAndKeepsFiles() throws Exception {
         Path root = tmp.getRoot().toPath();
         Files.createDirectories(root.resolve("mods"));

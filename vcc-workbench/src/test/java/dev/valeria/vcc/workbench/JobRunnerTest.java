@@ -40,6 +40,30 @@ public class JobRunnerTest {
         assertFalse("tail must be redacted", j.tail(10).contains("pw9"));
     }
 
+    @Test(timeout = 60000) public void hugeOutputWithoutNewlinesIsCappedAndTailStaysCheap() throws Exception {
+        Path root = tmp.getRoot().toPath();
+        runner = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()), 1_000_000);
+        Job j = runner.start("test", List.of("sh", "-c", "yes 'hello world ' | head -c 8000000 | tr -d '\\n'; echo; echo the-end"),
+                root, Map.of(), Duration.ofSeconds(50));
+        assertEquals(Job.State.DONE, j.waitFor(Duration.ofSeconds(50)));
+        long size = Files.size(j.log());
+        assertTrue("log is " + size, size < 1_200_000);
+        assertTrue(Files.readString(j.log()).contains("[log cut"));
+        assertTrue(j.tail(5).length() <= 8_100);
+    }
+
+    @Test public void stopIsLoggedOnceNotEverySecond() throws Exception {
+        JobRunner r = runner();
+        r.start("test", List.of("sh", "-c", "sleep 60"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(60));
+        new StopSwitch(tmp.getRoot().toPath()).turnOn("test");
+        Thread.sleep(4500);
+        String day;
+        try (var s = Files.list(tmp.getRoot().toPath().resolve("logs"))) {
+            day = s.filter(f -> f.toString().endsWith(".jsonl")).map(f -> { try { return Files.readString(f); } catch (Exception e) { return ""; } }).reduce("", String::concat);
+        }
+        assertEquals(day, 1, day.split("kill_all", -1).length - 1);
+    }
+
     @Test public void successIsDone() throws Exception {
         Job j = runner().start("test", List.of("sh", "-c", "true"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
         assertEquals(Job.State.DONE, j.waitFor(Duration.ofSeconds(10)));

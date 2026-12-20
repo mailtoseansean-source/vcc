@@ -29,6 +29,9 @@ public final class WorkbenchTools {
     static final Duration STATUS_WAIT = Duration.ofSeconds(45);
     static final int TAIL_LINES = 60;
     static final String GRADLE_HEAP = "-Dorg.gradle.jvmargs=-Xmx3g";
+    static final String JVM_CAP = "-Xmx2g";
+    /** A task path: optional leading ':', segments that start with a letter. Can never be an option or hold shell characters. */
+    static final java.util.regex.Pattern TASK = java.util.regex.Pattern.compile(":?[A-Za-z][A-Za-z0-9_-]{0,63}(:[A-Za-z][A-Za-z0-9_-]{0,63}){0,8}");
     static final Set<String> FLAGS = Set.of("--stacktrace", "--info", "--offline", "--console=plain", "--no-daemon",
             "--refresh-dependencies");
 
@@ -59,7 +62,8 @@ public final class WorkbenchTools {
         this.firstWait = firstWait;
     }
 
-    public void register(ToolRegistry r) {
+    public void register(ToolRegistry registry) {
+        Registrar r = (def, h) -> registry.register(def, logged(def.name(), h));
         r.register(def("workbench_status", "State of the VCC workbench: workspace folder, emergency stop, Java 21, Gradle projects, running and recent jobs.", "{}", true, false), a -> status());
         r.register(def("workspace_init", "Creates any missing standard folders in the VCC workspace. Never deletes or overwrites.", "{}", false, false), a -> init());
         r.register(def("java_info", "The Java 21 the workbench uses for builds and test servers, and other JDKs it found.", "{}", true, false), a -> javaInfo());
@@ -71,6 +75,25 @@ public final class WorkbenchTools {
         r.register(def("job_cancel", "Stops one running job and everything it started.", "{\"id\":{\"type\":\"string\"}}", false, true, "id"), this::jobCancel);
         r.register(def("emergency_stop", "Kills every running job and server and blocks new ones until Sean deletes VCC\\STOP.",
                 "{\"reason\":{\"type\":\"string\"}}", false, true), this::emergencyStop);
+    }
+
+    private interface Registrar {
+        void register(ToolDefinition def, dev.valeria.vcc.core.tools.ToolHandler h);
+    }
+
+    /** Wraps a handler so every call is logged, refused or not. */
+    private dev.valeria.vcc.core.tools.ToolHandler logged(String tool, dev.valeria.vcc.core.tools.ToolHandler h) {
+        return args -> {
+            ToolResult result = h.call(args);
+            JsonObject d = new JsonObject();
+            d.addProperty("tool", tool);
+            d.add("args", args);
+            d.addProperty("error", result.isError());
+            String text = result.firstText();
+            d.addProperty("result", text.length() > 300 ? text.substring(0, 300) + "..." : text);
+            log.event("call", d);
+            return result;
+        };
     }
 
     private static ToolDefinition def(String name, String description, String properties, boolean readOnly, boolean destructive, String... required) {
@@ -141,7 +164,9 @@ public final class WorkbenchTools {
         List<String> flags = strings(a, "flags");
         if (tasks.isEmpty() || tasks.size() > 12) return refuse("gradle_run", a, "Give 1 to 12 Gradle tasks, like [\"build\"].");
         for (String t : tasks) {
-            if (!t.matches("[A-Za-z0-9:_-]+")) return refuse("gradle_run", a, "\"" + t + "\" isn't a Gradle task name. Tasks use letters, digits, ':', '_' and '-'.");
+            if (!TASK.matcher(t).matches()) {
+                return refuse("gradle_run", a, "\"" + t + "\" isn't a Gradle task name. Task names start with a letter and use letters, digits, '_' and '-', with ':' between projects. Options aren't allowed here.");
+            }
         }
         for (String f : flags) {
             if (!FLAGS.contains(f)) return refuse("gradle_run", a, "The flag \"" + f + "\" isn't allowed. Allowed: " + new TreeSet<>(FLAGS));
@@ -152,13 +177,18 @@ public final class WorkbenchTools {
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
+        if (!BuildFingerprint.hasSettingsFile(project)) {
+            return refuse("gradle_run", a, "The project has no settings.gradle of its own, so Gradle would look for one in the folders above it. Add a settings.gradle to the project first.");
+        }
         Optional<Path> java = java21.get();
         if (java.isEmpty()) {
             return refuse("gradle_run", a, "No Java 21 found (looked in " + JavaLocator.DEFAULT_SEARCH
                     + "), so the build is refused instead of using another Java.");
         }
         String rel = ws.root().relativize(project).toString().replace('\\', '/');
-        Map<String, String> files = BuildFingerprint.files(project);
+        Path gradleHome = ws.root().resolve(".gradle-home");
+        Files.createDirectories(gradleHome);
+        Map<String, String> files = fingerprint(project, gradleHome);
         String hash = BuildFingerprint.hash(files);
         String key = "build:" + rel;
         if (!approvals.isApproved(key, hash)) {
@@ -166,14 +196,19 @@ public final class WorkbenchTools {
             String what = before.isEmpty()
                     ? "First build of this project. Build scripts that will run:\n  " + String.join("\n  ", files.keySet())
                     : "Changed since you last allowed it: " + String.join(", ", new TreeSet<>(BuildFingerprint.changed(before, files)));
+            Set<String> show = before.isEmpty() ? files.keySet() : BuildFingerprint.changed(before, files);
             String body = "Claude wants to run Gradle in " + rel + ".\nTasks: " + String.join(" ", tasks) + "\n\n" + what
-                    + "\n\nBuild scripts can run any code as your user. Allow only if you expect this change.";
+                    + "\n\nBuild scripts can run any code as your user. Allow only if you expect this change."
+                    + preview(project, gradleHome, show);
             boolean ok = ask.ask("Allow this build?", body);
             JsonObject d = obj("key", key);
             d.addProperty("hash", hash);
             d.addProperty("allowed", ok);
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean denied the build scripts of " + rel + " (or didn't answer in 2 minutes).");
+            if (!hash.equals(BuildFingerprint.hash(fingerprint(project, gradleHome)))) {
+                return refuse("gradle_run", a, "The build scripts of " + rel + " changed while the Allow window was open, so the build is refused. Run it again to see the new version.");
+            }
             approvals.approve(key, hash, files);
         }
         List<String> cmd = new ArrayList<>();
@@ -186,7 +221,12 @@ public final class WorkbenchTools {
         if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
         Job job;
         try {
-            job = runner.start("gradle", cmd, project, Map.of("JAVA_HOME", java.get().toString(), "GRADLE_OPTS", "-Xmx256m"), BUILD_LIMIT);
+            job = runner.start("gradle", cmd, project, Map.of(
+                    "JAVA_HOME", java.get().toString(),
+                    "GRADLE_OPTS", "-Xmx256m",
+                    "GRADLE_USER_HOME", gradleHome.toString(),
+                    // Default heap cap for every JVM the build starts (test workers, compilers, game runs). A build script can still raise it.
+                    "JAVA_TOOL_OPTIONS", JVM_CAP), BUILD_LIMIT);
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
@@ -207,7 +247,7 @@ public final class WorkbenchTools {
         String id = str(a, "id");
         boolean ok = runner.cancel(id);
         log.event("job_cancel", obj("id", id));
-        return ok ? ToolResult.text("Cancelled " + id + " and everything it started.") : ToolResult.error("No running job with id \"" + id + "\".");
+        return ok ? ToolResult.text("Cancelled " + id + " and its process tree. (Until stage 3, a process that detached from the tree can survive.)") : ToolResult.error("No running job with id \"" + id + "\".");
     }
 
     private ToolResult emergencyStop(JsonObject a) throws IOException {
@@ -215,7 +255,7 @@ public final class WorkbenchTools {
         stop.turnOn(reason);
         runner.killAll(Job.State.STOPPED, reason);
         log.event("emergency_stop", obj("reason", reason));
-        return ToolResult.text("Emergency stop is on: every job was killed and new ones are refused. Sean deletes VCC\\STOP to resume.");
+        return ToolResult.text("Emergency stop is on: every job's process tree was killed and new jobs are refused. Sean deletes VCC\\STOP to resume. (Until stage 3, a process that detached from a tree can survive.)");
     }
 
     // ---- helpers ----
@@ -230,7 +270,8 @@ public final class WorkbenchTools {
         b.append(job.state()).append(job.exitCode() == null ? "" : " (exit " + job.exitCode() + ")")
                 .append(" after ").append(job.elapsed().toSeconds()).append(" s. Full log: ").append(job.log()).append('\n');
         Build build = builds.get(job.id());
-        if (build != null) b.append(organize(job, build));
+        if (build != null && job.state() == Job.State.DONE) b.append(organize(job, build));
+        else if (build != null) b.append("Nothing filed in builds/: only successful builds are.\n");
         b.append("\nLast lines:\n").append(job.tail(TAIL_LINES));
         ToolResult r = ToolResult.text(b.toString());
         return job.state() == Job.State.DONE ? r : ToolResult.error(b.toString());
@@ -239,7 +280,7 @@ public final class WorkbenchTools {
     private String organize(Job job, Build build) {
         return organized.computeIfAbsent(job.id(), id -> {
             try {
-                OutputOrganizer.Result r = OutputOrganizer.collect(ws.root(), build.project(), build.name(), clock.instant(), clock.getZone());
+                OutputOrganizer.Result r = OutputOrganizer.collect(ws.root(), build.project(), build.name(), clock.instant(), clock.getZone(), job.started());
                 String s = (r.jars() > 0 ? "Jars (" + r.jars() + "): " + r.builds() + "\n" : "No jars built.\n")
                         + (r.reportFolders() > 0 ? "Test results: " + r.testResults() + "\n" : "");
                 log.event("outputs", obj("summary", s));
@@ -248,6 +289,36 @@ public final class WorkbenchTools {
                 return "Couldn't copy the outputs: " + e.getMessage() + "\n";
             }
         });
+    }
+
+    private static Map<String, String> fingerprint(Path project, Path gradleHome) throws IOException {
+        Map<String, String> files = new java.util.TreeMap<>(BuildFingerprint.files(project));
+        files.putAll(BuildFingerprint.gradleHomeFiles(gradleHome));
+        return files;
+    }
+
+    /** The first lines of up to 3 changed text files, so Sean sees what he is allowing. */
+    private static String preview(Path project, Path gradleHome, Set<String> changed) {
+        StringBuilder b = new StringBuilder();
+        int shown = 0;
+        for (String rel : new TreeSet<>(changed)) {
+            if (shown == 3) {
+                b.append("\n\n(").append(changed.size() - 3).append(" more changed files not shown; open the project folder to read them.)");
+                break;
+            }
+            Path f = rel.startsWith("<gradle-home>/") ? gradleHome.resolve(rel.substring("<gradle-home>/".length())) : project.resolve(rel);
+            try {
+                if (!Files.isRegularFile(f) || Files.size(f) > 200_000) continue;
+                List<String> lines = Files.readAllLines(f);
+                b.append("\n\n--- ").append(rel).append(" (").append(lines.size()).append(" lines) ---\n");
+                lines.stream().limit(15).forEach(l -> b.append(Redactor.redact(l)).append('\n'));
+                if (lines.size() > 15) b.append("...\n");
+                shown++;
+            } catch (IOException | RuntimeException e) {
+                // binary or unreadable: listed by name only
+            }
+        }
+        return b.toString();
     }
 
     private static String str(JsonObject a, String key) {

@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /** The VCC folder. Every path the helper touches goes through {@link #resolve}. */
@@ -41,6 +42,11 @@ public final class Workspace {
         if (r.startsWith("/") || r.matches("^[A-Za-z]:.*") || r.startsWith("//")) {
             throw new WorkbenchException("Only paths inside the VCC folder are allowed, not \"" + relative + "\".");
         }
+        for (String seg : r.split("/")) {
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) continue;
+            Optional<String> bad = badName(seg);
+            if (bad.isPresent()) throw new WorkbenchException("\"" + relative + "\" is refused: " + bad.get());
+        }
         Path p = root.resolve(r).normalize();
         if (!p.startsWith(root)) throw outside(relative);
         try {
@@ -54,6 +60,18 @@ public final class Workspace {
         } catch (IOException e) {
             throw new WorkbenchException("Can't check the path \"" + relative + "\": " + e.getMessage());
         }
+    }
+
+    private static final java.util.regex.Pattern RESERVED =
+            java.util.regex.Pattern.compile("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\\$|conout\\$)(\\..*)?");
+
+    /** Names Windows treats specially: device names, trailing dots or spaces, streams, short 8.3 aliases. */
+    static Optional<String> badName(String seg) {
+        if (seg.endsWith(".") || seg.endsWith(" ")) return Optional.of("names can't end with a dot or a space.");
+        if (seg.indexOf(':') >= 0) return Optional.of("names can't contain ':'.");
+        if (RESERVED.matcher(seg).matches()) return Optional.of("\"" + seg + "\" is a reserved Windows device name.");
+        if (seg.matches(".*~[0-9].*")) return Optional.of("short 8.3 names like \"" + seg + "\" aren't allowed.");
+        return Optional.empty();
     }
 
     private static WorkbenchException outside(String relative) {
@@ -89,7 +107,7 @@ public final class Workspace {
 
     /** The project folder with this name, or a refusal. */
     public Path projectDir(String name) throws WorkbenchException {
-        if (name == null || !name.matches("[A-Za-z0-9._-]+") || name.equals("..") || name.equals(".")) {
+        if (name == null || !name.matches("[A-Za-z0-9._-]+") || name.equals("..") || name.equals(".") || badName(name).isPresent()) {
             throw new WorkbenchException("Project names are folder names like \"vcc\" or \"relic-hunt\", got \"" + name + "\".");
         }
         for (String parent : PROJECT_PARENTS) {

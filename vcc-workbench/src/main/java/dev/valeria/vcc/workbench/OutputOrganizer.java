@@ -23,6 +23,18 @@ public final class OutputOrganizer {
     private OutputOrganizer() {}
 
     public static Result collect(Path root, Path project, String name, Instant when, ZoneId zone) throws IOException {
+        return collect(root, project, name, when, zone, Instant.EPOCH);
+    }
+
+    /** Only jars written at or after {@code since} (the build's start) are filed, so a stale jar is never relabeled. */
+    public static Result collect(Path root, Path project, String name, Instant when, ZoneId zone, Instant since) throws IOException {
+        Path rootReal = root.toRealPath();
+        for (String d : new String[]{"builds", "test-results"}) {
+            Path p = root.resolve(d);
+            Files.createDirectories(p);
+            if (!p.toRealPath().startsWith(rootReal)) throw new IOException(d + " points outside the VCC folder; not writing there.");
+        }
+        Path projectReal = project.toRealPath();
         String stamp = STAMP.format(when.atZone(zone));
         Path builds = fresh(root.resolve("builds").resolve(name).resolve(version(project) + "-" + stamp));
         Path tests = fresh(root.resolve("test-results").resolve(name).resolve(stamp));
@@ -30,11 +42,14 @@ public final class OutputOrganizer {
         int[] reports = {0};
         Files.walkFileTree(project, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) throws IOException {
+                if (!dir.equals(project) && (a.isSymbolicLink() || a.isOther() || !dir.toRealPath().startsWith(projectReal))) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
                 String n = dir.getFileName() == null ? "" : dir.getFileName().toString();
                 if (n.equals(".gradle") || n.equals(".git") || n.equals("node_modules")) return FileVisitResult.SKIP_SUBTREE;
                 if (n.equals("build")) {
                     Path module = project.relativize(dir.getParent());
-                    jars[0] += copyJars(dir.resolve("libs"), builds);
+                    jars[0] += copyJars(dir.resolve("libs"), builds, since);
                     for (String r : new String[]{"reports/tests", "test-results"}) {
                         Path src = dir.resolve(r);
                         if (Files.isDirectory(src)) {
@@ -73,11 +88,13 @@ public final class OutputOrganizer {
         return p;
     }
 
-    private static int copyJars(Path libs, Path to) throws IOException {
+    private static int copyJars(Path libs, Path to, Instant since) throws IOException {
         if (!Files.isDirectory(libs)) return 0;
         int n = 0;
         try (Stream<Path> s = Files.list(libs)) {
-            for (Path jar : s.filter(f -> f.getFileName().toString().endsWith(".jar")).toList()) {
+            for (Path jar : s.filter(f -> f.getFileName().toString().endsWith(".jar") && Files.isRegularFile(f)).toList()) {
+                // 2 s of slack for file systems that round modification times
+                if (Files.getLastModifiedTime(jar).toInstant().isBefore(since.minusSeconds(2))) continue;
                 Path target = to.resolve(jar.getFileName());
                 if (!Files.exists(target)) {
                     Files.copy(jar, target);

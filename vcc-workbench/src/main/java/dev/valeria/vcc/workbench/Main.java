@@ -39,6 +39,7 @@ public final class Main {
         Optional<String> refuse = StartupChecks.refuseReason(StartupChecks.currentProcessElevated(),
                 StartupChecks.hasClaudeAncestor(StartupChecks.ancestorCommands(6)), anyParent);
         if (refuse.isPresent()) fail(refuse.get());
+        StartupChecks.rootProblem(Path.of(root)).ifPresent(Main::fail);
 
         Workspace ws = new Workspace(Path.of(root));
         ws.init();

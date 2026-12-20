@@ -37,7 +37,16 @@ public final class JobRunner implements AutoCloseable {
         return t;
     });
 
+    static final long DEFAULT_MAX_LOG_BYTES = 50L * 1024 * 1024;
+    private final long maxLogBytes;
+
     public JobRunner(Path logsDir, StopSwitch stop, WorkbenchLog log) {
+        this(logsDir, stop, log, DEFAULT_MAX_LOG_BYTES);
+    }
+
+    /** {@code maxLogBytes}: a job's log stops growing here; the rest of its output is read and dropped. */
+    public JobRunner(Path logsDir, StopSwitch stop, WorkbenchLog log, long maxLogBytes) {
+        this.maxLogBytes = maxLogBytes;
         this.jobsDir = logsDir.resolve("jobs");
         this.stop = stop;
         this.log = log;
@@ -70,15 +79,37 @@ public final class JobRunner implements AutoCloseable {
     }
 
     private void pump(Job job) {
-        // Line by line, redacted before it touches the disk.
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(job.process().getInputStream(), StandardCharsets.UTF_8));
+        // Lines of at most Redactor.MAX_LINE characters, redacted before they touch the disk, up to maxLogBytes.
+        try (java.io.Reader in = new InputStreamReader(job.process().getInputStream(), StandardCharsets.UTF_8);
              BufferedWriter out = Files.newBufferedWriter(job.log(), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-            String line;
-            while ((line = in.readLine()) != null) {
-                out.write(Redactor.redact(line));
-                out.newLine();
+            char[] buf = new char[8192];
+            StringBuilder line = new StringBuilder();
+            long written = 0;
+            boolean cut = false;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                for (int i = 0; i < n; i++) {
+                    char c = buf[i];
+                    boolean end = c == '\n';
+                    if (!end && c != '\r') line.append(c);
+                    if (end || line.length() >= Redactor.MAX_LINE) {
+                        if (!cut) {
+                            String text = Redactor.redact(line.toString());
+                            written += text.length() + 1;
+                            if (written > maxLogBytes) {
+                                cut = true;
+                                out.write("[log cut at " + maxLogBytes + " bytes: the job kept running, its output was dropped]");
+                            } else {
+                                out.write(text);
+                            }
+                            out.newLine();
+                        }
+                        line.setLength(0);
+                    }
+                }
                 out.flush();
             }
+            if (!cut && line.length() > 0) out.write(Redactor.redact(line.toString()));
         } catch (IOException ignored) {
             // the process was killed; its output ends here
         }
@@ -98,7 +129,9 @@ public final class JobRunner implements AutoCloseable {
 
     private void tick() {
         try {
-            if (stop.isOn()) killAll(Job.State.STOPPED, "emergency stop");
+            if (stop.isOn() && jobs.values().stream().anyMatch(j -> j.state() == Job.State.RUNNING)) {
+                killAll(Job.State.STOPPED, "emergency stop");
+            }
             for (Job j : jobs.values()) {
                 if (j.state() == Job.State.RUNNING && j.elapsed().compareTo(j.limit()) > 0) kill(j, Job.State.TIMED_OUT);
             }

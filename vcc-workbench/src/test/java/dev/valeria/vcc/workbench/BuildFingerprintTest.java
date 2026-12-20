@@ -32,6 +32,44 @@ public class BuildFingerprintTest {
                 "buildSrc/src/main/groovy/X.groovy", "sub/build.gradle.kts"), files.keySet());
     }
 
+    @Test public void coversCaseVariantsConventionPluginsAndAppliedScripts() throws Exception {
+        Path p = tmp.newFolder("p2").toPath();
+        for (String f : new String[]{"BUILD.GRADLE", "Settings.Gradle.kts", "Gradle/Wrapper/gradle-wrapper.properties",
+                "BuildSrc/src/main/kotlin/a.gradle.kts", "build-logic/settings.gradle", "build-logic/src/main/groovy/conv.gradle",
+                "build-logic/src/main/java/Conv.java", "scripts/publish.groovy", "gradle/extra.gradle", "tools/helper.kts",
+                "src/main/java/Code.java", "run/world/level.dat", "build/libs/a.jar"}) {
+            Files.createDirectories(p.resolve(f).getParent());
+            Files.writeString(p.resolve(f), f);
+        }
+        Set<String> keys = BuildFingerprint.files(p).keySet();
+        for (String must : new String[]{"BUILD.GRADLE", "Settings.Gradle.kts", "Gradle/Wrapper/gradle-wrapper.properties",
+                "BuildSrc/src/main/kotlin/a.gradle.kts", "build-logic/settings.gradle", "build-logic/src/main/groovy/conv.gradle",
+                "build-logic/src/main/java/Conv.java", "scripts/publish.groovy", "gradle/extra.gradle", "tools/helper.kts"}) {
+            assertTrue(must + " missing from " + keys, keys.contains(must));
+        }
+        assertFalse(keys.contains("src/main/java/Code.java"));
+        assertFalse(keys.contains("run/world/level.dat"));
+        assertFalse(keys.contains("build/libs/a.jar"));
+    }
+
+    @Test public void coversTheGradleHomeInitScriptsAndProperties() throws Exception {
+        Path home = tmp.newFolder("gh").toPath();
+        Files.createDirectories(home.resolve("init.d"));
+        Files.writeString(home.resolve("init.d/evil.gradle"), "x");
+        Files.writeString(home.resolve("gradle.properties"), "y");
+        Files.createDirectories(home.resolve("caches"));
+        Files.writeString(home.resolve("caches/big.bin"), "z");
+        Set<String> keys = BuildFingerprint.gradleHomeFiles(home).keySet();
+        assertEquals(Set.of("<gradle-home>/init.d/evil.gradle", "<gradle-home>/gradle.properties"), keys);
+    }
+
+    @Test public void findsTheProjectsOwnSettingsFileInAnyCase() throws Exception {
+        Path p = tmp.newFolder("p3").toPath();
+        assertFalse(BuildFingerprint.hasSettingsFile(p));
+        Files.writeString(p.resolve("SETTINGS.GRADLE.KTS"), "");
+        assertTrue(BuildFingerprint.hasSettingsFile(p));
+    }
+
     @Test public void oneByteChangesTheHash() throws Exception {
         Path p = project();
         String before = BuildFingerprint.hash(BuildFingerprint.files(p));

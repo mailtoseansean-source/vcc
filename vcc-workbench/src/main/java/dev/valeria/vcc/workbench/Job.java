@@ -1,11 +1,9 @@
 package dev.valeria.vcc.workbench;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 
 /** One running or finished process tree started by the helper. */
 public final class Job {
@@ -73,14 +71,25 @@ public final class Job {
         return state;
     }
 
-    /** Last {@code lines} lines of the output, redacted. */
+    /** Last {@code lines} lines of the output, redacted, at most 8,000 characters. Reads at most the last 64 KB of the log. */
     public String tail(int lines) {
-        try {
-            if (!Files.exists(log)) return "";
-            List<String> all = Files.readAllLines(log, java.nio.charset.StandardCharsets.UTF_8);
-            return Redactor.redact(String.join("\n", all.subList(Math.max(0, all.size() - lines), all.size())));
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(log.toFile(), "r")) {
+            long len = f.length();
+            int take = (int) Math.min(len, 64 * 1024);
+            byte[] b = new byte[take];
+            f.seek(len - take);
+            f.readFully(b);
+            String[] all = new String(b, java.nio.charset.StandardCharsets.UTF_8).split("\\R", -1);
+            int from = Math.max(take < len ? 1 : 0, all.length - lines - 1);
+            StringBuilder out = new StringBuilder();
+            for (String l : java.util.Arrays.copyOfRange(all, from, all.length)) out.append(Redactor.redact(l)).append('\n');
+            String t = out.toString().strip();
+            return t.length() > 8000 ? "..." + t.substring(t.length() - 8000) : t;
+        } catch (java.io.FileNotFoundException e) {
+            return "";
         } catch (IOException e) {
             return "(could not read the job log: " + e.getMessage() + ")";
         }
     }
+
 }

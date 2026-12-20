@@ -57,6 +57,7 @@ public class WorkbenchToolsTest {
         Files.writeString(w, "#!/bin/sh\necho \"ARGS $*\"\necho \"JAVA_HOME=$JAVA_HOME\"\nmkdir -p build/libs\necho jar > build/libs/" + name + ".jar\n");
         Files.setPosixFilePermissions(w, PosixFilePermissions.fromString("rwxr-xr-x"));
         Files.writeString(p.resolve("build.gradle"), "plugins { id 'java' }\n");
+        Files.writeString(p.resolve("settings.gradle"), "rootProject.name = '" + name + "'\n");
         return p;
     }
 
@@ -124,6 +125,82 @@ public class WorkbenchToolsTest {
         assertTrue(call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"],\"flags\":[\"-Dorg.gradle.java.home=C:/jdk25\"]}").startsWith("ERROR:"));
         assertTrue(call("gradle_run", "{\"project\":\"relic\",\"tasks\":[]}").startsWith("ERROR:"));
         assertTrue(asked.isEmpty());
+    }
+
+    @Test public void refusesTasksThatAreReallyOptionsOrShellCharacters() throws Exception {
+        fakeProject("relic");
+        for (String t : new String[]{"-p", "--scan", "-g", "--project-cache-dir", "-I", "build&calc", "%PATH%", "x^y",
+                "a|b", "a>b", "a\"b", "a b", "!x", "1build", ":", "a::b"}) {
+            String out = call("gradle_run", "{\"project\":\"relic\",\"tasks\":[" + com.google.gson.JsonParser.parseString("\"" + t.replace("\"", "\\\"") + "\"") + "]}");
+            assertTrue(t + " -> " + out, out.startsWith("ERROR:"));
+        }
+        assertTrue(call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\":sub:build\",\"runServer\",\"clean\"]}").contains("DONE"));
+    }
+
+    @Test public void failedBuildDoesNotFileOldJars() throws Exception {
+        Path p = fakeProject("relic");
+        Files.createDirectories(p.resolve("build/libs"));
+        Files.writeString(p.resolve("build/libs/old.jar"), "old");
+        Files.setLastModifiedTime(p.resolve("build/libs/old.jar"), java.nio.file.attribute.FileTime.fromMillis(0));
+        Files.writeString(p.resolve(Workspace.wrapperName()), "#!/bin/sh\necho broken\nexit 1\n");
+        String out = call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
+        assertTrue(out, out.contains("FAILED"));
+        assertFalse(Files.exists(root.resolve("builds/relic")));
+    }
+
+    @Test public void successfulBuildFilesOnlyFreshJars() throws Exception {
+        Path p = fakeProject("relic");
+        Files.createDirectories(p.resolve("build/libs"));
+        Files.writeString(p.resolve("build/libs/stale.jar"), "old");
+        Files.setLastModifiedTime(p.resolve("build/libs/stale.jar"), java.nio.file.attribute.FileTime.fromMillis(0));
+        call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
+        try (var s = Files.walk(root.resolve("builds/relic"))) {
+            var names = s.map(f -> f.getFileName().toString()).toList();
+            assertTrue(names.toString(), names.contains("relic.jar"));
+            assertFalse(names.toString(), names.contains("stale.jar"));
+        }
+    }
+
+    @Test public void buildsUseAGradleHomeInsideTheWorkspaceAndCapEveryJvm() throws Exception {
+        Path p = fakeProject("relic");
+        Files.writeString(p.resolve(Workspace.wrapperName()), "#!/bin/sh\necho \"GUH=$GRADLE_USER_HOME\"\necho \"JTO=$JAVA_TOOL_OPTIONS\"\n");
+        String out = call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
+        assertTrue(out, out.contains("GUH=" + root.resolve(".gradle-home")));
+        assertTrue(out, out.contains("JTO=-Xmx2g"));
+    }
+
+    @Test public void refusesProjectWithoutItsOwnSettingsFile() throws Exception {
+        Path p = fakeProject("relic");
+        Files.delete(p.resolve("settings.gradle"));
+        String out = call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
+        assertTrue(out, out.startsWith("ERROR:") && out.contains("settings"));
+    }
+
+    @Test public void scriptsChangedWhileTheWindowWasOpenAreRefused() throws Exception {
+        Path p = fakeProject("relic");
+        ToolRegistry r2 = new ToolRegistry();
+        Approvals sneaky = (t, b) -> {
+            try { Files.writeString(p.resolve("build.gradle"), "// swapped after the check\n"); } catch (Exception e) { throw new RuntimeException(e); }
+            return true;
+        };
+        new WorkbenchTools(new Workspace(root), new StopSwitch(root), runner, new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()),
+                new ApprovalStore(root.resolve("logs/a4.json")), sneaky, () -> Optional.of(root), Clock.systemUTC(), Duration.ofSeconds(5)).register(r2);
+        ToolResult r = r2.call("gradle_run", args("{\"project\":\"relic\",\"tasks\":[\"build\"]}"));
+        assertTrue(r.firstText(), r.isError() && r.firstText().contains("changed while"));
+    }
+
+    @Test public void approvalWindowPreviewsChangedScripts() throws Exception {
+        fakeProject("relic");
+        call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
+        assertTrue(asked.get(0), asked.get(0).contains("plugins { id 'java' }"));
+    }
+
+    @Test public void everyCallIsLogged() throws Exception {
+        call("workbench_status", "{}");
+        try (var s = Files.list(root.resolve("logs"))) {
+            String all = s.filter(f -> f.toString().endsWith(".jsonl")).map(f -> { try { return Files.readString(f); } catch (Exception e) { return ""; } }).reduce("", String::concat);
+            assertTrue(all, all.contains("\"tool\":\"workbench_status\""));
+        }
     }
 
     @Test public void refusesWithoutJava21() throws Exception {
