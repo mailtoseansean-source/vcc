@@ -16,5 +16,7 @@ Download the latest test build from the **dev** release on the Releases page.
 5. Press **F3+P** once in game so Minecraft doesn't pause (and show the pause menu) when you switch to the Claude app. Screenshots can't see through menus.
 6. Keep Minecraft running while Claude works. Press **End** (works in game, in the pause menu and in inventories; not while typing in chat) or type `/vcc stop` to block Claude instantly; `/vcc resume` undoes it.
 
-World-changing commands ask you first with **[Allow] [Deny]** in chat. `/vcc trust on` gives you a code; typing `/vcc trust confirm <code>` skips the prompts until you leave the world.
+Auto mode is on by default: Claude acts without Allow/Deny prompts and every action shows as a grey line in chat. `/vcc auto off` brings the prompts back; `/vcc auto on` gives you a code to turn them off again.
+
+Placing builds (single player, cheats on): put schematics in `.minecraft/schematics`, then ask Claude to place one. It finds a natural spot, reshapes the ground, pastes, and checks it with screenshots. Every edit is backed up in the world folder (`vcc-backups`), and Claude can `undo` any of them.
 Every tool call is logged to `config/vcc/logs/ops-YYYY-MM-DD.jsonl`.

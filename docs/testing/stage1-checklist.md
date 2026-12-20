@@ -23,3 +23,20 @@ Nothing in this list has been run yet. CI only proves the mod compiles and the c
 | 13 | `take_screenshot` with a pose 20 blocks up looking down (creative); then the same in survival | Creative: view from the pose, player returns afterwards. Survival: refused, player doesn't move | not run |
 | 14 | `curl -H "Origin: http://evil.example" -X POST http://127.0.0.1:25710/mcp` | 403 | not run |
 | 15 | Any tool on the title screen | "Not in a world" error within 10 s | not run |
+
+## Placement (stage 2+3 slice)
+
+Run in a single-player world with cheats on, in creative.
+
+| # | Check | Expected | Result |
+|---|---|---|---|
+| P1 | `/vcc status` after updating the mod | Auto mode: ON; no Allow/Deny prompts for run_command | not run |
+| P2 | `list_schematics` with a castle in `.minecraft/schematics` | The file is listed | not run |
+| P3 | `inspect_schematic` on it | Size, footprint map and gate side match the build | not run |
+| P4 | `find_sites` near a hill and a lake | Hill candidates rank above lake and pit spots; reasons make sense | not run |
+| P5 | `place_build` with the best candidate | Progress in the action bar; trees cleared; ground level under the walls and easing out; build pasted with chests/signs intact | not run |
+| P6 | Press End halfway through a big `place_build` | Stops within a tick; chat says how to undo | not run |
+| P7 | `undo` the op | The area looks exactly like before, trees and grass included | not run |
+| P8 | `inspect_build` | Four corner views and one from above; player returns to the start | not run |
+| P9 | `fill_box` 32x10x32 of minecraft:air underground, then `undo` | Space dug out, then filled back | not run |
+| P10 | Any edit tool on a server, or in a world with cheats off | Clear refusal, nothing changes | not run |
