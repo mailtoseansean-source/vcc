@@ -31,7 +31,7 @@ public final class VccClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("vcc");
     static final String INSTRUCTIONS = "Tools for Sean's Minecraft 1.21.11 game (Valeria Combat Championships development). "
             + "Call vcc_status first. Coordinates: x east, y up, z south. read_blocks and get_heightmap only see chunks loaded "
-            + "on Sean's client. run_command asks Sean before any world change unless trust mode is on; never claim a command "
+            + "on Sean's client. Auto mode (default) runs world changes without asking; each one shows in Sean's chat. Never claim a command "
             + "worked without checking the world. If a tool says the emergency stop is on, stop and tell Sean.";
 
     private McpHttpServer server;
@@ -84,9 +84,22 @@ public final class VccClient implements ClientModInitializer {
         });
     }
 
+    /** One grey chat line per world-changing call, so Sean sees what Claude is doing. */
+    private static void echo(ToolDefinition def, com.google.gson.JsonObject args) {
+        String what = args.has("command") && args.get("command").isJsonPrimitive() ? "/" + args.get("command").getAsString().replaceFirst("^/", "")
+                : def.name() + (args.size() == 0 ? "" : " " + args);
+        if (what.length() > 120) what = what.substring(0, 117) + "...";
+        String line = "[VCC] Claude: " + what;
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        mc.execute(() -> {
+            if (mc.gui != null) mc.gui.getChat().addMessage(net.minecraft.network.chat.Component.literal(line).withStyle(net.minecraft.ChatFormatting.GRAY));
+        });
+    }
+
     /** Registers a tool whose every call and outcome goes to the operation log. */
     private static void add(VccContext ctx, ToolRegistry registry, ToolDefinition def, ToolHandler handler) {
         registry.register(def, args -> {
+            if (!def.readOnly()) echo(def, args);
             ToolResult r;
             try {
                 r = handler.call(args);

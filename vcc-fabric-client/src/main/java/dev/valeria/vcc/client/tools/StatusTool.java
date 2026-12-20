@@ -13,7 +13,7 @@ public final class StatusTool {
     public static ToolDefinition definition() {
         return new ToolDefinition("vcc_status",
                 "Connection and game state: mod version, whether a world is open, singleplayer or multiplayer, dimension, game mode, "
-                        + "render distance, build height, emergency stop and trust mode. Call this first.",
+                        + "render distance, build height, emergency stop and auto mode (no Allow/Deny prompts). Call this first.",
                 ToolSupport.schema("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"), true, false);
     }
 
@@ -25,7 +25,7 @@ public final class StatusTool {
             o.addProperty("minecraft", "1.21.11");
             o.addProperty("port", ctx.port);
             o.addProperty("emergencyStop", ctx.safety.stopped());
-            o.addProperty("trustMode", ctx.safety.trust());
+            o.addProperty("autoMode", ctx.autoApproved());
             boolean inWorld = mc.level != null && mc.player != null;
             o.addProperty("inWorld", inWorld);
             if (inWorld) {

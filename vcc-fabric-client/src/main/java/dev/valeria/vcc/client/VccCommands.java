@@ -13,7 +13,7 @@ import net.minecraft.network.chat.MutableComponent;
 
 import java.nio.file.Path;
 
-/** /vcc status | setup | stop | resume | trust on|off | allow <id> | deny <id>. Client-side only; Claude can't run these. */
+/** /vcc status | setup | stop | resume | auto on|off|confirm | allow <id> | deny <id>. Client-side only; Claude can't run these. */
 public final class VccCommands {
     private VccCommands() {}
 
@@ -34,27 +34,37 @@ public final class VccCommands {
                             c.getSource().sendFeedback(Component.literal("[VCC] Resumed. Claude can use its tools again.").withStyle(ChatFormatting.GREEN));
                             return 1;
                         }))
-                        .then(ClientCommandManager.literal("trust")
+                        .then(ClientCommandManager.literal("auto")
+                                .then(ClientCommandManager.literal("off").executes(c -> {
+                                    try {
+                                        ctx.settings.setAutoApprove(false);
+                                        ctx.safety.setTrust(false);
+                                        c.getSource().sendFeedback(Component.literal("[VCC] Auto mode OFF: world changes ask you with Allow/Deny first.").withStyle(ChatFormatting.GREEN));
+                                    } catch (java.io.IOException e) {
+                                        c.getSource().sendError(Component.literal("[VCC] Couldn't save the setting: " + e.getMessage()));
+                                    }
+                                    return 1;
+                                }))
                                 .then(ClientCommandManager.literal("on").executes(c -> {
-                                    // A typed code, so a clickable server chat line can't turn trust on in one click.
+                                    // A typed code, so a clickable server chat line can't turn auto mode on in one click.
                                     String code = ctx.safety.beginTrust(System.currentTimeMillis());
-                                    c.getSource().sendFeedback(Component.literal("[VCC] To let Claude skip the Allow/Deny prompts, type /vcc trust confirm " + code + " within 30 s.").withStyle(ChatFormatting.GOLD));
+                                    c.getSource().sendFeedback(Component.literal("[VCC] To let Claude act without asking, type /vcc auto confirm " + code + " within 30 s.").withStyle(ChatFormatting.GOLD));
                                     return 1;
                                 }))
                                 .then(ClientCommandManager.literal("confirm")
                                         .then(ClientCommandManager.argument("code", StringArgumentType.word()).executes(c -> {
                                             if (ctx.safety.confirmTrust(StringArgumentType.getString(c, "code"), System.currentTimeMillis())) {
-                                                c.getSource().sendFeedback(Component.literal("[VCC] Trust mode ON: Claude's commands run without asking until you leave this world or type /vcc trust off. End or /vcc stop still blocks everything.").withStyle(ChatFormatting.GOLD));
+                                                try {
+                                                    ctx.settings.setAutoApprove(true);
+                                                } catch (java.io.IOException e) {
+                                                    c.getSource().sendError(Component.literal("[VCC] On for this session only; couldn't save: " + e.getMessage()));
+                                                }
+                                                c.getSource().sendFeedback(Component.literal("[VCC] Auto mode ON: Claude acts without asking. Every action shows in chat. End or /vcc stop blocks everything.").withStyle(ChatFormatting.GOLD));
                                             } else {
-                                                c.getSource().sendError(Component.literal("[VCC] Wrong or expired code. Type /vcc trust on again."));
+                                                c.getSource().sendError(Component.literal("[VCC] Wrong or expired code. Type /vcc auto on again."));
                                             }
                                             return 1;
-                                        })))
-                                .then(ClientCommandManager.literal("off").executes(c -> {
-                                    ctx.safety.setTrust(false);
-                                    c.getSource().sendFeedback(Component.literal("[VCC] Trust mode OFF: world-changing commands ask first.").withStyle(ChatFormatting.GREEN));
-                                    return 1;
-                                })))
+                                        }))))
                         .then(ClientCommandManager.literal("allow")
                                 .then(ClientCommandManager.argument("id", StringArgumentType.word()).executes(c -> answer(ctx, c, true))))
                         .then(ClientCommandManager.literal("deny")
@@ -78,7 +88,7 @@ public final class VccCommands {
         } else {
             s.sendFeedback(Component.literal("[VCC] " + ctx.version + " listening on 127.0.0.1:" + ctx.port).withStyle(ChatFormatting.AQUA));
         }
-        s.sendFeedback(Component.literal("Emergency stop: " + (ctx.safety.stopped() ? "ON" : "off") + "   Trust mode: " + (ctx.safety.trust() ? "ON" : "off")));
+        s.sendFeedback(Component.literal("Emergency stop: " + (ctx.safety.stopped() ? "ON" : "off") + "   Auto mode: " + (ctx.autoApproved() ? "ON (no prompts)" : "off (Allow/Deny)")));
         s.sendFeedback(Component.literal("Token file: " + ctx.tokenFile).withStyle(ChatFormatting.GRAY));
         s.sendFeedback(Component.literal("Operation log: " + ctx.opsLog.dir()).withStyle(ChatFormatting.GRAY));
         s.sendFeedback(Component.literal("Type /vcc setup to connect Claude. Press End (or /vcc stop) to block Claude at once.").withStyle(ChatFormatting.GRAY));

@@ -3,6 +3,7 @@ package dev.valeria.vcc.client;
 import dev.valeria.vcc.core.safety.Confirmations;
 import dev.valeria.vcc.core.safety.OperationLog;
 import dev.valeria.vcc.core.safety.SafetyState;
+import dev.valeria.vcc.core.safety.Settings;
 
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicLong;
@@ -16,6 +17,8 @@ public final class VccContext {
     public final MessageLog messages = new MessageLog(100);
     public final MainThreadCaller main = new MainThreadCaller();
     public final OperationLog opsLog;
+    /** Saved settings; auto mode (no Allow/Deny prompts) is on by default. */
+    public final Settings settings;
     /** Client ticks since start; tools wait on it. */
     public final AtomicLong ticks = new AtomicLong();
     public volatile int port = -1;
@@ -27,6 +30,12 @@ public final class VccContext {
         this.version = version;
         this.configDir = configDir;
         this.opsLog = new OperationLog(configDir.resolve("logs"), java.time.Clock.systemDefaultZone());
+        this.settings = Settings.load(configDir.resolve("settings.json"));
+    }
+
+    /** True when Claude may act without an Allow/Deny prompt. */
+    public boolean autoApproved() {
+        return settings.autoApprove() || safety.trust();
     }
 
     /** Blocks the calling (non-game) thread until n more client ticks have passed, or the timeout. */

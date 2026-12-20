@@ -49,7 +49,8 @@ public final class RunCommandTool {
                         + "system messages that come back within 1.5 s. Read-only commands (seed, list, help, locate, data get, "
                         + "time query, one-argument gamerule, scoreboard objectives list, and tp/teleport @s in creative or spectator) "
                         + "run at once. Anything "
-                        + "else shows Sean an Allow/Deny prompt in chat and waits up to 60 s, unless he turned trust mode on. "
+                        + "else runs at once while auto mode is on (the default); with auto mode off it shows Sean an Allow/Deny prompt "
+                        + "and waits up to 60 s. "
                         + "Uses Sean's own permissions; it never bypasses them. Client-side commands such as /vcc are refused. "
                         + "No feedback does not prove success: check the world with read_blocks.",
                 ToolSupport.schema("{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"maxLength\":256}},\"required\":[\"command\"],\"additionalProperties\":false}"),
@@ -90,7 +91,7 @@ public final class RunCommandTool {
             return p != null && (p.isCreative() || p.isSpectator());
         });
         boolean asked = false;
-        if (confirmable && CommandPolicy.needsConfirmation(cmd, creativeOrSpectator) && !ctx.safety.trust()) {
+        if (confirmable && CommandPolicy.needsConfirmation(cmd, creativeOrSpectator) && !ctx.autoApproved()) {
             Confirmations.Pending p = ctx.confirmations.create("/" + cmd);
             ctx.main.run(() -> showPrompt(p));
             boolean allowed;
