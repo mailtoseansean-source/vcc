@@ -138,4 +138,25 @@ public class StdioBridgeTest {
         assertEquals(25710, c.port());
         assertNull(c.tokenFile());
     }
+
+    // Review I6: the bridge starts before Minecraft, so it re-reads the port for every request.
+    @Test
+    public void portIsReReadFromBridgeJsonEachRequest() throws Exception {
+        Path home = tmp.newFolder("home2").toPath();
+        BridgeConfig.write(home, 40999, tokenFile);
+        BridgeConfig c = BridgeConfig.resolve(new String[0], home);
+        assertEquals(40999, c.currentPort());
+        BridgeConfig.write(home, server.port(), tokenFile);
+        assertEquals(server.port(), c.currentPort());
+        List<String> out = run(c, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}");
+        assertTrue(out.get(0).contains("\"result\""));
+    }
+
+    @Test
+    public void explicitPortArgumentWins() throws Exception {
+        Path home = tmp.newFolder("home3").toPath();
+        BridgeConfig.write(home, 40998, tokenFile);
+        BridgeConfig c = BridgeConfig.resolve(new String[]{"--port", "40997"}, home);
+        assertEquals(40997, c.currentPort());
+    }
 }

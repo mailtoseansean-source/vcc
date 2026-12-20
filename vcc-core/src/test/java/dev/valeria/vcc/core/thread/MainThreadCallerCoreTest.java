@@ -51,4 +51,28 @@ public class MainThreadCallerCoreTest {
         queued.forEach(Runnable::run);
         assertEquals(0, ran.get());
     }
+
+    // Review M3: a task that already started must finish and report, never time out and run anyway.
+    @Test
+    public void startedTaskIsWaitedFor() throws Exception {
+        MainThreadCallerCore c = new MainThreadCallerCore(r -> new Thread(r).start(), Duration.ofMillis(100));
+        assertEquals("done", c.call(() -> {
+            Thread.sleep(150); // starts at once, finishes after the first 100 ms window
+            return "done";
+        }));
+    }
+
+    @Test
+    public void startedTaskThatNeverFinishesSaysItMayHaveHappened() throws Exception {
+        MainThreadCallerCore c = new MainThreadCallerCore(r -> new Thread(r).start(), Duration.ofMillis(50));
+        try {
+            c.call(() -> {
+                Thread.sleep(1000);
+                return 1;
+            });
+            fail();
+        } catch (TimeoutException e) {
+            assertTrue(e.getMessage().contains("may have happened"));
+        }
+    }
 }

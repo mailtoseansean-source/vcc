@@ -13,7 +13,8 @@ Download the latest test build from the **dev** release on the Releases page.
 2. In the Modrinth app, open your Fabric 1.21.11 profile, make sure **Fabric API** is installed, then drop the jar into the profile's `mods` folder.
 3. Launch and open your test world. Type `/vcc status`: it shows the port (25710 unless taken).
 4. Type `/vcc setup` and follow it: add the `vcc` entry from `~/.vcc/claude_desktop_config_snippet.json` to the Claude app (Settings > Developer > Edit Config), then restart the Claude app.
-5. Keep Minecraft running while Claude works. Press **End** or type `/vcc stop` to block Claude instantly; `/vcc resume` undoes it.
+5. Press **F3+P** once in game so Minecraft doesn't pause (and show the pause menu) when you switch to the Claude app. Screenshots can't see through menus.
+6. Keep Minecraft running while Claude works. Press **End** (works in game, in the pause menu and in inventories; not while typing in chat) or type `/vcc stop` to block Claude instantly; `/vcc resume` undoes it.
 
-World-changing commands ask you first with **[Allow] [Deny]** in chat. `/vcc trust on` skips the prompts until you leave the world.
+World-changing commands ask you first with **[Allow] [Deny]** in chat. `/vcc trust on` gives you a code; typing `/vcc trust confirm <code>` skips the prompts until you leave the world.
 Every tool call is logged to `config/vcc/logs/ops-YYYY-MM-DD.jsonl`.

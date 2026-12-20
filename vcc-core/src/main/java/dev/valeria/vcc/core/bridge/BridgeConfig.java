@@ -18,10 +18,28 @@ public final class BridgeConfig {
 
     private final int port;
     private final Path tokenFile;
+    private final Path file;
+    private final boolean portFromArgs;
 
-    private BridgeConfig(int port, Path tokenFile) {
+    private BridgeConfig(int port, Path tokenFile, Path file, boolean portFromArgs) {
         this.port = port;
         this.tokenFile = tokenFile;
+        this.file = file;
+        this.portFromArgs = portFromArgs;
+    }
+
+    /**
+     * The port to use now. Claude starts the bridge before Minecraft, and the game may pick another port
+     * (25711-25719) when 25710 is busy, so this re-reads bridge.json unless --port was given.
+     */
+    public int currentPort() {
+        if (portFromArgs || file == null || !Files.isRegularFile(file)) return port;
+        try {
+            Matcher m = PORT.matcher(Files.readString(file, StandardCharsets.UTF_8));
+            return m.find() ? Integer.parseInt(m.group(1)) : port;
+        } catch (IOException | RuntimeException e) {
+            return port;
+        }
     }
 
     public int port() {
@@ -52,11 +70,14 @@ public final class BridgeConfig {
                 // fall back to defaults and arguments
             }
         }
+        boolean portFromArgs = false;
         for (int i = 0; i + 1 < args.length; i++) {
-            if ("--port".equals(args[i])) port = Integer.parseInt(args[++i]);
-            else if ("--token-file".equals(args[i])) tokenFile = Path.of(args[++i]);
+            if ("--port".equals(args[i])) {
+                port = Integer.parseInt(args[++i]);
+                portFromArgs = true;
+            } else if ("--token-file".equals(args[i])) tokenFile = Path.of(args[++i]);
         }
-        return new BridgeConfig(port, tokenFile);
+        return new BridgeConfig(port, tokenFile, f, portFromArgs);
     }
 
     public static void write(Path home, int port, Path tokenFile) throws IOException {

@@ -7,7 +7,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Runs a task on the game thread and waits for it, giving up after a timeout. */
 public final class MainThreadCallerCore {
@@ -21,9 +21,9 @@ public final class MainThreadCallerCore {
 
     public <T> T call(Callable<T> task) throws Exception {
         CompletableFuture<T> result = new CompletableFuture<>();
-        AtomicBoolean abandoned = new AtomicBoolean();
+        AtomicInteger state = new AtomicInteger(PENDING);
         mainThread.execute(() -> {
-            if (abandoned.get()) return;
+            if (!state.compareAndSet(PENDING, STARTED)) return; // the caller gave up: never run late
             try {
                 result.complete(task.call());
             } catch (Throwable t) {
@@ -33,13 +33,29 @@ public final class MainThreadCallerCore {
         try {
             return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            abandoned.set(true);
-            throw new TimeoutException("The game didn't respond within " + (timeout.toMillis() / 1000.0) + " s (frozen, paused on a loading screen, or busy).");
+            if (state.compareAndSet(PENDING, ABANDONED)) {
+                throw new TimeoutException("The game didn't respond within " + (timeout.toMillis() / 1000.0) + " s (frozen, paused on a loading screen, or busy).");
+            }
+            // It already started on the game thread, so its result is the truth: wait for it.
+            try {
+                return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException stillRunning) {
+                throw new TimeoutException("The game started the action but didn't finish it within " + (2 * timeout.toMillis() / 1000.0)
+                        + " s. It may have happened; check the world.");
+            } catch (ExecutionException e2) {
+                throw unwrap(e2);
+            }
         } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof Exception ex) throw ex;
-            if (cause instanceof Error err) throw err;
-            throw e;
+            throw unwrap(e);
         }
+    }
+
+    private static final int PENDING = 0, STARTED = 1, ABANDONED = 2;
+
+    private static Exception unwrap(ExecutionException e) {
+        Throwable cause = e.getCause();
+        if (cause instanceof Exception ex) return ex;
+        if (cause instanceof Error err) throw err;
+        return e;
     }
 }

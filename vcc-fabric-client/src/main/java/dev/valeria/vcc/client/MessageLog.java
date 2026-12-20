@@ -1,6 +1,8 @@
 package dev.valeria.vcc.client;
 
 import dev.valeria.vcc.core.safety.FeedbackCollector;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -24,13 +26,24 @@ public final class MessageLog {
         return feedback;
     }
 
-    public void add(String text, boolean system, boolean overlay) {
+    /** @param commandFeedback true when the message is vanilla command output (a commands.* translation) */
+    public void add(String text, boolean system, boolean overlay, boolean commandFeedback) {
         String kind = overlay ? "actionbar" : system ? "system" : "chat";
         synchronized (lines) {
             lines.addLast(new Line(Instant.now(), kind, text));
             while (lines.size() > capacity) lines.pollFirst();
         }
-        if (!overlay) feedback.offer(text, system, System.currentTimeMillis());
+        if (!overlay) feedback.offer(text, system, commandFeedback, System.currentTimeMillis());
+    }
+
+    /** The first translation key in the component tree (the message itself, then its siblings), or null. */
+    public static String firstTranslationKey(Component c) {
+        if (c.getContents() instanceof TranslatableContents t) return t.getKey();
+        for (Component sib : c.getSiblings()) {
+            String k = firstTranslationKey(sib);
+            if (k != null) return k;
+        }
+        return null;
     }
 
     public List<Line> last(int n) {

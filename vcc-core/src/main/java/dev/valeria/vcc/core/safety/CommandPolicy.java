@@ -18,16 +18,33 @@ public final class CommandPolicy {
         return s.trim();
     }
 
-    /** The command's first word without a namespace, lower case. */
+    /** The command's first word in lower case, with a "minecraft:" prefix removed. Other namespaces stay. */
     public static String root(String normalised) {
         String first = normalised.split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
-        int colon = first.indexOf(':');
-        return colon >= 0 ? first.substring(colon + 1) : first;
+        return first.startsWith("minecraft:") ? first.substring("minecraft:".length()) : first;
     }
 
     private static String withoutNamespace(String normalised) {
         String[] parts = normalised.split("\\s+", 2);
         return root(normalised) + (parts.length > 1 ? " " + parts[1] : "");
+    }
+
+    /** Index of the first character the server would kick for (section sign, control characters, DEL), or -1. */
+    public static int disallowedCharAt(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u00a7' || c < ' ' || c == 127) return i;
+        }
+        return -1;
+    }
+
+    /** @param creativeOrSpectator self-teleports skip the prompt only when Sean can't fall or die */
+    public static boolean needsConfirmation(String normalised, boolean creativeOrSpectator) {
+        if (!creativeOrSpectator) {
+            String root = root(normalised);
+            if (root.equals("tp") || root.equals("teleport")) return true;
+        }
+        return needsConfirmation(normalised);
     }
 
     public static boolean needsConfirmation(String normalised) {
@@ -43,7 +60,10 @@ public final class CommandPolicy {
 
     /** True for this mod's own /vcc command and any other client-side command root. */
     public static boolean isClientSide(String normalised, Set<String> clientRoots) {
-        String root = root(normalised);
-        return root.equals("vcc") || clientRoots.contains(root);
+        String first = normalised.split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
+        int colon = first.indexOf(':');
+        String name = colon >= 0 ? first.substring(colon + 1) : first;
+        String namespace = colon >= 0 ? first.substring(0, colon) : "";
+        return name.equals("vcc") || namespace.equals("vcc") || clientRoots.contains(first) || clientRoots.contains(name);
     }
 }

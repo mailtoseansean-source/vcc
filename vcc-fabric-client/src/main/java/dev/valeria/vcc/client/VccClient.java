@@ -12,6 +12,7 @@ import dev.valeria.vcc.core.bridge.BridgeConfig;
 import dev.valeria.vcc.core.http.McpHttpServer;
 import dev.valeria.vcc.core.http.PortPicker;
 import dev.valeria.vcc.core.mcp.McpProtocol;
+import dev.valeria.vcc.core.safety.FeedbackCollector;
 import dev.valeria.vcc.core.tools.ToolDefinition;
 import dev.valeria.vcc.core.tools.ToolHandler;
 import dev.valeria.vcc.core.tools.ToolRegistry;
@@ -42,8 +43,9 @@ public final class VccClient implements ClientModInitializer {
         Path configDir = FabricLoader.getInstance().getConfigDir().resolve("vcc");
         VccContext ctx = new VccContext(version, configDir);
 
-        ClientReceiveMessageEvents.GAME.register((message, overlay) -> ctx.messages.add(message.getString(), true, overlay));
-        ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, ts) -> ctx.messages.add(message.getString(), false, false));
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> ctx.messages.add(message.getString(), true, overlay,
+                FeedbackCollector.isCommandKey(MessageLog.firstTranslationKey(message))));
+        ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, ts) -> ctx.messages.add(message.getString(), false, false, false));
         ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> ctx.safety.resetSession());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
             ctx.safety.resetSession();

@@ -45,7 +45,6 @@ public final class StdioBridge {
                 .proxy(HttpClient.Builder.NO_PROXY)
                 .connectTimeout(Duration.ofSeconds(3))
                 .build();
-        URI uri = URI.create("http://127.0.0.1:" + cfg.port() + "/mcp");
         ExecutorService pool = Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "vcc-bridge");
             t.setDaemon(true);
@@ -56,7 +55,7 @@ public final class StdioBridge {
             while ((line = in.readLine()) != null) {
                 String msg = line.trim();
                 if (msg.isEmpty()) continue;
-                pool.execute(() -> forward(http, uri, msg, out, log, cfg));
+                pool.execute(() -> forward(http, msg, out, log, cfg));
             }
         } catch (IOException e) {
             log.println("[vcc-bridge] stdin closed: " + e.getMessage());
@@ -69,8 +68,9 @@ public final class StdioBridge {
         }
     }
 
-    private static void forward(HttpClient http, URI uri, String msg, PrintStream out, PrintStream log, BridgeConfig cfg) {
+    private static void forward(HttpClient http, String msg, PrintStream out, PrintStream log, BridgeConfig cfg) {
         String id = topLevelId(msg);
+        URI uri = URI.create("http://127.0.0.1:" + cfg.currentPort() + "/mcp");
         try {
             String token = cfg.tokenFile() == null ? "" : Files.readString(cfg.tokenFile(), StandardCharsets.US_ASCII).trim();
             HttpRequest req = HttpRequest.newBuilder(uri)

@@ -37,6 +37,7 @@ public final class StatusTool {
                 o.addProperty("minY", mc.level.getMinY());
                 o.addProperty("maxY", mc.level.getMaxY());
                 o.addProperty("paused", mc.isPaused());
+                o.addProperty("screen", mc.screen == null ? "none" : mc.screen.getClass().getSimpleName());
             } else {
                 o.addProperty("screen", mc.screen == null ? "none" : mc.screen.getClass().getSimpleName());
             }

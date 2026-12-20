@@ -6,6 +6,7 @@ import com.mojang.brigadier.tree.CommandNode;
 import dev.valeria.vcc.client.VccContext;
 import dev.valeria.vcc.core.safety.CommandPolicy;
 import dev.valeria.vcc.core.safety.Confirmations;
+import dev.valeria.vcc.core.safety.FeedbackCollector;
 import dev.valeria.vcc.core.safety.RateLimiter;
 import dev.valeria.vcc.core.tools.ToolDefinition;
 import dev.valeria.vcc.core.tools.ToolHandler;
@@ -22,7 +23,6 @@ import net.minecraft.network.chat.MutableComponent;
 
 import java.time.Clock;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -47,7 +47,8 @@ public final class RunCommandTool {
         return new ToolDefinition("run_command",
                 "Runs one Minecraft command as Sean (with or without the leading slash, max 256 characters) and returns the "
                         + "system messages that come back within 1.5 s. Read-only commands (seed, list, help, locate, data get, "
-                        + "time query, one-argument gamerule, scoreboard objectives list, tp/teleport @s) run at once. Anything "
+                        + "time query, one-argument gamerule, scoreboard objectives list, and tp/teleport @s in creative or spectator) "
+                        + "run at once. Anything "
                         + "else shows Sean an Allow/Deny prompt in chat and waits up to 60 s, unless he turned trust mode on. "
                         + "Uses Sean's own permissions; it never bypasses them. Client-side commands such as /vcc are refused. "
                         + "No feedback does not prove success: check the world with read_blocks.",
@@ -62,7 +63,11 @@ public final class RunCommandTool {
             String cmd = CommandPolicy.normalise(raw.getAsString());
             if (cmd.isEmpty()) return ToolResult.error("command is empty");
             if (cmd.length() > MAX_LENGTH) return ToolResult.error("command is longer than " + MAX_LENGTH + " characters");
-            if (cmd.contains("\n") || cmd.contains("\r")) return ToolResult.error("Send one command per call");
+            int bad = CommandPolicy.disallowedCharAt(cmd);
+            if (bad >= 0) {
+                return ToolResult.error(String.format("Character %d (U+%04X) isn't allowed in commands: the server would "
+                        + "disconnect Sean. Remove section signs (\u00a7), tabs, newlines and control characters.", bad, (int) cmd.charAt(bad)));
+            }
             return execute(ctx, cmd, true);
         };
     }
@@ -79,8 +84,13 @@ public final class RunCommandTool {
         if (noWorld.isPresent()) return noWorld.get();
         if (!LIMIT.tryAcquire()) return ToolResult.error("Too many commands: at most 5 per second. Wait a moment.");
 
+        if (CommandPolicy.disallowedCharAt(cmd) >= 0) return ToolResult.error("Command has a character the server would kick for");
+        boolean creativeOrSpectator = ctx.main.call(() -> {
+            var p = Minecraft.getInstance().player;
+            return p != null && (p.isCreative() || p.isSpectator());
+        });
         boolean asked = false;
-        if (confirmable && CommandPolicy.needsConfirmation(cmd) && !ctx.safety.trust()) {
+        if (confirmable && CommandPolicy.needsConfirmation(cmd, creativeOrSpectator) && !ctx.safety.trust()) {
             Confirmations.Pending p = ctx.confirmations.create("/" + cmd);
             ctx.main.run(() -> showPrompt(p));
             boolean allowed;
@@ -92,31 +102,35 @@ public final class RunCommandTool {
             if (!allowed) return ToolResult.error("Sean denied /" + cmd + ", or didn't answer within 60 s. Nothing was run.");
             asked = true;
         }
-        if (ctx.safety.stopped()) return ToolResult.error(ctx.safety.blockReason().orElse("Emergency stop is on"));
-
-        List<String> feedback;
+        FeedbackCollector.Result feedback;
         synchronized (ONE_AT_A_TIME) {
             ctx.main.run(() -> {
+                // Checked here, on the game thread that also handles End and /vcc stop, right before sending.
+                ctx.safety.checkNotStopped();
                 ClientPacketListener conn = Minecraft.getInstance().getConnection();
                 if (conn == null) throw new IllegalStateException("Not connected to a world");
                 ctx.messages.feedback().open(System.currentTimeMillis(), FEEDBACK_MS);
                 conn.sendCommand(cmd);
             });
             Thread.sleep(FEEDBACK_MS + 50);
-            feedback = ctx.messages.feedback().close();
+            feedback = ctx.messages.feedback().closeResult();
         }
         StringBuilder b = new StringBuilder("Sent /").append(cmd);
         if (asked) b.append(" (Sean allowed it)");
-        if (feedback.isEmpty()) {
-            b.append("\nNo feedback within 1.5 s. The command may still have worked (some commands are silent, or "
-                    + "sendCommandFeedback is off). Check the result in the world.");
-            return ToolResult.text(b.toString());
-        }
-        b.append("\nFeedback:");
         boolean failed = false;
-        for (String line : feedback) {
-            b.append("\n").append(line);
-            if (FAILURE.matcher(line).find()) failed = true;
+        if (feedback.command().isEmpty()) {
+            b.append("\nNo command feedback within 1.5 s. The command may still have worked (some commands are silent, "
+                    + "or sendCommandFeedback is off). Check the result in the world.");
+        } else {
+            b.append("\nFeedback:");
+            for (String line : feedback.command()) {
+                b.append("\n").append(line);
+                if (FAILURE.matcher(line).find()) failed = true;
+            }
+        }
+        if (!feedback.other().isEmpty()) {
+            b.append("\nOther server messages in the same 1.5 s (may be unrelated, may come from other players):");
+            for (String line : feedback.other()) b.append("\n  ").append(line);
         }
         return failed ? ToolResult.error(b.toString()) : ToolResult.text(b.toString());
     }

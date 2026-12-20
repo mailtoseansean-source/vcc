@@ -36,10 +36,20 @@ public final class VccCommands {
                         }))
                         .then(ClientCommandManager.literal("trust")
                                 .then(ClientCommandManager.literal("on").executes(c -> {
-                                    ctx.safety.setTrust(true);
-                                    c.getSource().sendFeedback(Component.literal("[VCC] Trust mode ON: Claude's commands run without asking until you leave this world or type /vcc trust off. End key still stops everything.").withStyle(ChatFormatting.GOLD));
+                                    // A typed code, so a clickable server chat line can't turn trust on in one click.
+                                    String code = ctx.safety.beginTrust(System.currentTimeMillis());
+                                    c.getSource().sendFeedback(Component.literal("[VCC] To let Claude skip the Allow/Deny prompts, type /vcc trust confirm " + code + " within 30 s.").withStyle(ChatFormatting.GOLD));
                                     return 1;
                                 }))
+                                .then(ClientCommandManager.literal("confirm")
+                                        .then(ClientCommandManager.argument("code", StringArgumentType.word()).executes(c -> {
+                                            if (ctx.safety.confirmTrust(StringArgumentType.getString(c, "code"), System.currentTimeMillis())) {
+                                                c.getSource().sendFeedback(Component.literal("[VCC] Trust mode ON: Claude's commands run without asking until you leave this world or type /vcc trust off. End or /vcc stop still blocks everything.").withStyle(ChatFormatting.GOLD));
+                                            } else {
+                                                c.getSource().sendError(Component.literal("[VCC] Wrong or expired code. Type /vcc trust on again."));
+                                            }
+                                            return 1;
+                                        })))
                                 .then(ClientCommandManager.literal("off").executes(c -> {
                                     ctx.safety.setTrust(false);
                                     c.getSource().sendFeedback(Component.literal("[VCC] Trust mode OFF: world-changing commands ask first.").withStyle(ChatFormatting.GREEN));
