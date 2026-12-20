@@ -1,0 +1,80 @@
+package dev.valeria.vcc.workbench;
+
+import org.junit.After;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.*;
+
+public class JobRunnerTest {
+    @Rule public TemporaryFolder tmp = new TemporaryFolder();
+    private JobRunner runner;
+
+    private JobRunner runner() {
+        Path root = tmp.getRoot().toPath();
+        runner = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()));
+        return runner;
+    }
+
+    @After public void close() {
+        if (runner != null) runner.close();
+    }
+
+    @Test public void capturesOutputToTheJobLog() throws Exception {
+        Job j = runner().start("test", List.of("sh", "-c", "echo hello; echo password=pw9 1>&2; exit 3"),
+                tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
+        assertEquals(Job.State.FAILED, j.waitFor(Duration.ofSeconds(10)));
+        assertEquals(Integer.valueOf(3), j.exitCode());
+        String log = Files.readString(tmp.getRoot().toPath().resolve("logs/jobs/" + j.id() + ".log"));
+        assertTrue(log.contains("hello"));
+        assertTrue(j.tail(10).contains("hello"));
+        assertFalse("tail must be redacted", j.tail(10).contains("pw9"));
+    }
+
+    @Test public void successIsDone() throws Exception {
+        Job j = runner().start("test", List.of("sh", "-c", "true"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
+        assertEquals(Job.State.DONE, j.waitFor(Duration.ofSeconds(10)));
+    }
+
+    @Test public void timeLimitKillsTheJobAndItsChildren() throws Exception {
+        Path pidFile = tmp.getRoot().toPath().resolve("child.pid");
+        Job j = runner().start("test", List.of("sh", "-c", "sleep 60 & echo $! > " + pidFile + "; wait"),
+                tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(2));
+        assertEquals(Job.State.TIMED_OUT, j.waitFor(Duration.ofSeconds(15)));
+        long child = Long.parseLong(Files.readString(pidFile).trim());
+        Thread.sleep(300);
+        assertFalse("child still alive", ProcessHandle.of(child).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    @Test public void emergencyStopKillsRunningJobsAndRefusesNewOnes() throws Exception {
+        JobRunner r = runner();
+        Job j = r.start("test", List.of("sh", "-c", "sleep 60"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(60));
+        new StopSwitch(tmp.getRoot().toPath()).turnOn("test");
+        assertEquals(Job.State.STOPPED, j.waitFor(Duration.ofSeconds(5)));
+        try {
+            r.start("test", List.of("sh", "-c", "true"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(5));
+            fail("started while stopped");
+        } catch (WorkbenchException e) {
+            assertEquals(StopSwitch.MESSAGE, e.getMessage());
+        }
+    }
+
+    @Test public void cancelStopsOneJob() throws Exception {
+        JobRunner r = runner();
+        Job j = r.start("test", List.of("sh", "-c", "sleep 60"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(60));
+        r.cancel(j.id());
+        assertEquals(Job.State.CANCELLED, j.waitFor(Duration.ofSeconds(5)));
+        assertEquals(j, r.get(j.id()).orElseThrow());
+        String day = Files.list(tmp.getRoot().toPath().resolve("logs")).filter(f -> f.toString().endsWith(".jsonl"))
+                .findFirst().map(f -> { try { return Files.readString(f); } catch (Exception e) { return ""; } }).orElse("");
+        assertTrue(day, day.contains("\"state\":\"CANCELLED\""));
+    }
+}
