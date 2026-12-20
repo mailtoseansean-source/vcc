@@ -27,4 +27,4 @@ if [ $# -gt 0 ]; then
 else
   mapfile -t CLASSES < <(cd "$OUT/test" 2>/dev/null && find . -name '*Test.class' | sed 's#^\./##; s#/#.#g; s#\.class$##' | sort)
 fi
-java -cp "$CP:$OUT/main:$OUT/test" org.junit.runner.JUnitCore "${CLASSES[@]}" 2>&1 | grep -v '^Picked up'
+java -cp "$CP:$OUT/main:$OUT/test:$ROOT/vcc-core/src/test/resources" org.junit.runner.JUnitCore "${CLASSES[@]}" 2>&1 | grep -v '^Picked up'
