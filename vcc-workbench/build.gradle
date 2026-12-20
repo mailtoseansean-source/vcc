@@ -1,0 +1,47 @@
+// Local build and test helper for Sean's PC: a stdio MCP server started by the Claude app.
+// Plain Java 21, no Minecraft classes. One runnable jar with vcc-core and Gson inside.
+plugins {
+	id 'java'
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	implementation project(':vcc-core')
+	implementation 'com.google.code.gson:gson:2.11.0'
+	testImplementation 'junit:junit:4.13.2'
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
+
+base {
+	archivesName = 'vcc-workbench'
+}
+
+jar {
+	manifest {
+		attributes 'Main-Class': 'dev.valeria.vcc.workbench.Main', 'Implementation-Version': project.version
+	}
+	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+	dependsOn configurations.runtimeClasspath
+	from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+	exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+	from(rootProject.file('LICENSE')) { rename { "${it}_vcc" } }
+}
+
+test {
+	testLogging {
+		events 'failed'
+		exceptionFormat 'full'
+	}
+	afterSuite { desc, result ->
+		if (desc.parent == null) {
+			println "Workbench tests: ${result.testCount} run, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+		}
+	}
+}

@@ -10,4 +10,4 @@ pluginManagement {
 }
 
 rootProject.name = 'vcc-toolkit'
-include 'vcc-core', 'vcc-fabric-client'
+include 'vcc-core', 'vcc-fabric-client', 'vcc-workbench'

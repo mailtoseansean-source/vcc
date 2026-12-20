@@ -1,4 +1,5 @@
-# Builds the mod on every push and publishes the client jar to the "dev" pre-release.
+# Builds on every push. Only vcc-stage1 (the stable line) updates the "dev" pre-release Sean runs.
+# Every other branch publishes to its own "build-<branch>" pre-release, so it never replaces a stable jar.
 # Action pins match the minecraft-build-loop skill (Nov 2026 review).
 name: build
 
@@ -45,19 +46,36 @@ jobs:
           name: build-output
           path: |
             vcc-fabric-client/build/libs/*.jar
+            vcc-workbench/build/libs/*.jar
             vcc-core/build/reports/tests/
+            vcc-workbench/build/reports/tests/
             vcc-core/build/test-results/
             api-probe.txt
           if-no-files-found: warn
 
-      - name: Publish dev release
-        if: ${{ github.event_name == 'push' && success() }}
+      - name: Publish dev release (stable line only)
+        if: ${{ github.event_name == 'push' && success() && github.ref == 'refs/heads/vcc-stage1' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           JAR=$(ls vcc-fabric-client/build/libs/vcc-fabric-client-*.jar | grep -v -- '-sources' | head -n 1)
+          WB=$(ls vcc-workbench/build/libs/vcc-workbench-*.jar | head -n 1)
           SHORT="${GITHUB_SHA::7}"
           gh release delete dev --yes --cleanup-tag || true
-          gh release create dev "$JAR" --prerelease --target "$GITHUB_SHA" \
+          gh release create dev "$JAR" "$WB" --prerelease --target "$GITHUB_SHA" \
             --title "Dev build ${SHORT} (${GITHUB_REF_NAME})" \
             --notes "Automatic build of ${GITHUB_REF_NAME} at ${SHORT}. Fabric 1.21.11, needs Fabric API. Not tested in game until the stage checklist says so."
+
+      - name: Publish branch build
+        if: ${{ github.event_name == 'push' && success() && github.ref != 'refs/heads/vcc-stage1' && startsWith(github.ref, 'refs/heads/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          JAR=$(ls vcc-fabric-client/build/libs/vcc-fabric-client-*.jar | grep -v -- '-sources' | head -n 1)
+          WB=$(ls vcc-workbench/build/libs/vcc-workbench-*.jar | head -n 1)
+          SHORT="${GITHUB_SHA::7}"
+          TAG="build-$(echo "$GITHUB_REF_NAME" | tr '/' '-' | tr -cd 'A-Za-z0-9._-')"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" "$JAR" "$WB" --prerelease --target "$GITHUB_SHA" \
+            --title "Branch build ${SHORT} (${GITHUB_REF_NAME})" \
+            --notes "Development build of ${GITHUB_REF_NAME} at ${SHORT}. Not a stable build: the stable jar stays on the dev release."
