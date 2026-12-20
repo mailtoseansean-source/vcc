@@ -10,7 +10,7 @@ from nbtlib import File, Compound, List, Int, Short, Byte, String, ByteArray, In
 from litemapy import Schematic, Region, BlockState
 
 OUT = sys.argv[1]
-DV = 4671  # an older data version on purpose: the game must upgrade it
+DV = 4671  # Java 1.21.11
 
 b = mcbuild.Build(7, 5, 6)
 b.fill((0, 0, 0), (6, 0, 5), "minecraft:stone")
