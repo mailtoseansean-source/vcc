@@ -52,7 +52,7 @@ public final class Main {
         Optional<Path> javaOverride = java;
         Optional<Path> java21 = JavaLocator.find21(javaOverride, JavaLocator.DEFAULT_SEARCH);
         ToolRegistry registry = new ToolRegistry();
-        new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new SwingApprovals(),
+        new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new WindowApprovals(approvalsFile().getParent().resolve("asks"), Duration.ofSeconds(ApprovalWindow.TIMEOUT_SECONDS + 10), WindowApprovals.defaultLauncher()),
                 () -> java21, clock, Duration.ofSeconds(50)).register(registry);
         log.event("start", new com.google.gson.JsonObject());
         System.err.println("[vcc-workbench] workspace " + ws.root() + ", Java 21 " + java21.map(Path::toString).orElse("NOT FOUND"));

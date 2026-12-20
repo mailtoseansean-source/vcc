@@ -202,7 +202,7 @@ public final class WorkbenchTools {
                     + preview(project, gradleHome, show);
             boolean ok = ask.ask("Allow this build?", body);
             JsonObject d = obj("key", key);
-            d.addProperty("hash", hash);
+            d.addProperty("fingerprint", hash.substring(0, 16)); // short enough to stay readable in the log
             d.addProperty("allowed", ok);
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean denied the build scripts of " + rel + " (or didn't answer in 2 minutes).");

@@ -195,6 +195,15 @@ public class WorkbenchToolsTest {
         assertTrue(asked.get(0), asked.get(0).contains("plugins { id 'java' }"));
     }
 
+    @Test public void approvalLogKeepsAReadableFingerprint() throws Exception {
+        fakeProject("relic");
+        call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
+        try (var s = Files.list(root.resolve("logs"))) {
+            String all = s.filter(f -> f.toString().endsWith(".jsonl")).map(f -> { try { return Files.readString(f); } catch (Exception e) { return ""; } }).reduce("", String::concat);
+            assertTrue(all, all.matches("(?s).*\"kind\":\"approval\".*\"fingerprint\":\"[0-9a-f]{16}\".*"));
+        }
+    }
+
     @Test public void everyCallIsLogged() throws Exception {
         call("workbench_status", "{}");
         try (var s = Files.list(root.resolve("logs"))) {
