@@ -1,5 +1,7 @@
 package dev.valeria.vcc.client;
 
+import dev.valeria.vcc.client.edit.EditEngine;
+import dev.valeria.vcc.client.tools.BuildTools;
 import dev.valeria.vcc.client.tools.HeightmapTool;
 import dev.valeria.vcc.client.tools.PlayerTool;
 import dev.valeria.vcc.client.tools.ReadBlocksTool;
@@ -32,7 +34,8 @@ public final class VccClient implements ClientModInitializer {
     static final String INSTRUCTIONS = "Tools for Sean's Minecraft 1.21.11 game (Valeria Combat Championships development). "
             + "Call vcc_status first. Coordinates: x east, y up, z south. read_blocks and get_heightmap only see chunks loaded "
             + "on Sean's client. Auto mode (default) runs world changes without asking; each one shows in Sean's chat. Never claim a command "
-            + "worked without checking the world. If a tool says the emergency stop is on, stop and tell Sean.";
+            + "worked without checking the world. If a tool says the emergency stop is on, stop and tell Sean. To place a build naturally: "
+            + "inspect_schematic, find_sites, place_build, then inspect_build and fix what looks wrong; undo reverts any edit.";
 
     private McpHttpServer server;
 
@@ -62,6 +65,8 @@ public final class VccClient implements ClientModInitializer {
         add(ctx, registry, RecentMessagesTool.definition(), RecentMessagesTool.handler(ctx));
         add(ctx, registry, RunCommandTool.definition(), RunCommandTool.handler(ctx));
         add(ctx, registry, ScreenshotTool.definition(), ScreenshotTool.handler(ctx));
+        BuildTools.register(ctx, (def, handler) -> add(ctx, registry, def, handler));
+        EditEngine.register(ctx);
 
         try {
             TokenStore tokens = TokenStore.loadOrCreate(configDir.resolve("token"));
