@@ -1,0 +1,27 @@
+// Plain Java: protocol, transport, bridge, safety. No Minecraft, Fabric or Bukkit imports.
+plugins {
+	id 'java-library'
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	// Minecraft and Paper both ship Gson at runtime.
+	compileOnly 'com.google.code.gson:gson:2.11.0'
+	testImplementation 'com.google.code.gson:gson:2.11.0'
+	testImplementation 'junit:junit:4.13.2'
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
+
+test {
+	testLogging {
+		events 'failed'
+		exceptionFormat 'full'
+	}
+}

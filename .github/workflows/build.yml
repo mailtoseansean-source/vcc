@@ -1,0 +1,58 @@
+# Builds the mod on every push and publishes the client jar to the "dev" pre-release.
+# Action pins match the minecraft-build-loop skill (Nov 2026 review).
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+      - run: chmod +x gradlew
+
+      # Prints exact 1.21.11 signatures. Runs when a commit message has [probe], or by hand.
+      - name: API probe
+        if: ${{ contains(github.event.head_commit.message, '[probe]') || github.event_name == 'workflow_dispatch' }}
+        run: |
+          ./gradlew :vcc-fabric-client:compileJava --no-daemon || true
+          bash scripts/ci-api-probe.sh > api-probe.txt 2>&1
+          tail -n 20 api-probe.txt
+
+      - name: Build and test
+        run: ./gradlew build --no-daemon
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: build-output
+          path: |
+            vcc-fabric-client/build/libs/*.jar
+            vcc-core/build/reports/tests/
+            vcc-core/build/test-results/
+            api-probe.txt
+          if-no-files-found: warn
+
+      - name: Publish dev release
+        if: ${{ github.event_name == 'push' && success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          JAR=$(ls vcc-fabric-client/build/libs/vcc-fabric-client-*.jar | grep -v -- '-sources' | head -n 1)
+          SHORT="${GITHUB_SHA::7}"
+          gh release delete dev --yes --cleanup-tag || true
+          gh release create dev "$JAR" --prerelease --target "$GITHUB_SHA" \
+            --title "Dev build ${SHORT} (${GITHUB_REF_NAME})" \
+            --notes "Automatic build of ${GITHUB_REF_NAME} at ${SHORT}. Fabric 1.21.11, needs Fabric API. Not tested in game until the stage checklist says so."

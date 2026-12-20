@@ -1,0 +1,40 @@
+plugins {
+	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+}
+
+evaluationDependsOn(':vcc-core')
+
+base {
+	archivesName = 'vcc-fabric-client'
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	mappings loom.officialMojangMappings()
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	implementation project(':vcc-core')
+}
+
+processResources {
+	def version = project.version
+	inputs.property 'version', version
+	filesMatching('fabric.mod.json') {
+		expand 'version': version
+	}
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
+
+// Core's classes go straight into this jar, so the same jar runs as the stdio bridge:
+// java -cp vcc-fabric-client-<version>.jar dev.valeria.vcc.core.bridge.StdioBridge
+jar {
+	from(project(':vcc-core').sourceSets.main.output)
+	from(rootProject.file('LICENSE')) {
+		rename { "${it}_vcc" }
+	}
+}

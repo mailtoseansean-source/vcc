@@ -1,0 +1,10 @@
+// Shared settings for every module. Module build files hold the rest.
+subprojects {
+	group = rootProject.group
+	version = rootProject.version
+
+	tasks.withType(JavaCompile).configureEach {
+		it.options.release = 21
+		it.options.encoding = 'UTF-8'
+	}
+}
