@@ -8,6 +8,7 @@ import dev.valeria.vcc.core.tools.ToolHandler;
 import dev.valeria.vcc.core.tools.ToolResult;
 import dev.valeria.vcc.core.world.Box;
 import dev.valeria.vcc.core.world.ChunkCoverage;
+import dev.valeria.vcc.core.world.HeightSampling;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -41,15 +42,6 @@ public final class HeightmapTool {
                          "required":["x1","z1","x2","z2"],"additionalProperties":false}"""), true, false);
     }
 
-    /** Smallest step that keeps the sample count at or under the limit. */
-    static int autoStep(int sizeX, int sizeZ) {
-        for (int s = 1; s <= 16; s++) {
-            long cols = (long) ((sizeX + s - 1) / s) * ((sizeZ + s - 1) / s);
-            if (cols <= AUTO_MAX_COLUMNS) return s;
-        }
-        return 16;
-    }
-
     private static boolean skippable(BlockState s) {
         return s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS) || (!s.blocksMotion() && s.getFluidState().isEmpty());
     }
@@ -61,7 +53,7 @@ public final class HeightmapTool {
             Box area = Box.of(x1, 0, z1, x2, 0, z2);
             if (area.sizeX() > MAX_SIDE || area.sizeZ() > MAX_SIDE)
                 return ToolResult.error("Area is " + area.sizeX() + "x" + area.sizeZ() + "; each side can be at most " + MAX_SIDE + ". Split it.");
-            int step = args.has("step") ? ToolSupport.intArg(args, "step", 1, 1, 16) : autoStep(area.sizeX(), area.sizeZ());
+            int step = args.has("step") ? ToolSupport.intArg(args, "step", 1, 1, 16) : HeightSampling.autoStep(area.sizeX(), area.sizeZ(), AUTO_MAX_COLUMNS);
             return ctx.main.call(() -> {
                 Optional<ToolResult> noWorld = ToolSupport.requireWorld();
                 if (noWorld.isPresent()) return noWorld.get();
@@ -102,8 +94,8 @@ public final class HeightmapTool {
                 for (int v : new int[]{area.minX(), area.minZ(), area.maxX(), area.maxZ()}) a.add(v);
                 o.add("area", a);
                 o.addProperty("step", step);
-                o.addProperty("columnsX", (area.sizeX() + step - 1) / step);
-                o.addProperty("columnsZ", (area.sizeZ() + step - 1) / step);
+                o.addProperty("columnsX", HeightSampling.columns(area.sizeX(), step));
+                o.addProperty("columnsZ", HeightSampling.columns(area.sizeZ(), step));
                 o.addProperty("order", "z outer, x inner; each column [groundY, surfaceBlockIndex, waterDepth]");
                 JsonArray pal = new JsonArray();
                 palette.keySet().forEach(pal::add);

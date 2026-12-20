@@ -24,4 +24,10 @@ test {
 		events 'failed'
 		exceptionFormat 'full'
 	}
+	// Print the totals so CI logs show how many tests ran.
+	afterSuite { desc, result ->
+		if (desc.parent == null) {
+			println "Core tests: ${result.testCount} run, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+		}
+	}
 }
