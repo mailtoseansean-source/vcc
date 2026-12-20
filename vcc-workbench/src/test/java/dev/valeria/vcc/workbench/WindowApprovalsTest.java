@@ -24,10 +24,14 @@ public class WindowApprovalsTest {
                 questionFile -> { List<String> cmd = List.of("sh", fake.toString(), questionFile.toString()); launched.add(cmd); return cmd; });
     }
 
-    @Test public void exitZeroMeansAllow() throws Exception {
+    @Test public void onlyTheAllowCodeMeansAllow() throws Exception {
         List<List<String>> launched = new ArrayList<>();
-        assertTrue(approvals("exit 0", Duration.ofSeconds(10), launched).ask("Allow this build?", "body"));
+        assertTrue(approvals("exit " + ApprovalWindow.ALLOW_EXIT_CODE, Duration.ofSeconds(10), launched).ask("Allow this build?", "body"));
         assertEquals(1, launched.size());
+    }
+
+    @Test public void exitZeroIsNotAllowBecauseACrashedWindowExitsZero() throws Exception {
+        assertFalse(approvals("exit 0", Duration.ofSeconds(10), new ArrayList<>()).ask("t", "b"));
     }
 
     @Test public void anyOtherExitMeansDeny() throws Exception {
@@ -45,13 +49,22 @@ public class WindowApprovalsTest {
 
     @Test public void theWindowGetsTheTitleAndBodyThroughAFileAndTheFileIsRemoved() throws Exception {
         Path copy = tmp.getRoot().toPath().resolve("seen.txt");
-        assertTrue(approvals("cp \"$1\" " + copy + "; exit 0", Duration.ofSeconds(10), new ArrayList<>()).ask("Allow this build?", "Line one\nLine two"));
+        assertTrue(approvals("cp \"$1\" " + copy + "; exit " + ApprovalWindow.ALLOW_EXIT_CODE, Duration.ofSeconds(10), new ArrayList<>()).ask("Allow this build?", "Line one\nLine two"));
         String seen = Files.readString(copy);
         assertTrue(seen, seen.startsWith("Allow this build?\n"));
         assertTrue(seen, seen.contains("Line two"));
         try (var s = Files.list(tmp.getRoot().toPath().resolve("asks"))) {
             assertEquals("question files are cleaned up", 0, s.count());
         }
+    }
+
+    @Test(timeout = 30000) public void theRealWindowProgramWithoutAScreenIsDeny() throws Exception {
+        // The real ApprovalWindow, launched the real way, in a headless JVM: it must not come back as Allow.
+        String cp = System.getProperty("java.class.path");
+        WindowApprovals a = new WindowApprovals(tmp.getRoot().toPath().resolve("asks3"), Duration.ofSeconds(20),
+                q -> List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Djava.awt.headless=true",
+                        "-cp", cp, ApprovalWindow.class.getName(), q.toString()));
+        assertFalse(a.ask("t", "b"));
     }
 
     @Test public void missingWindowProgramMeansDeny() throws Exception {

@@ -13,7 +13,7 @@ import java.util.function.Function;
 /**
  * Shows the Allow/Deny window as its own program. The Claude app starts the helper with its windows hidden, and Windows
  * applies that to the first window the helper itself opens, so a window inside the helper never appeared.
- * Exit code 0 from the window program means Allow; anything else, a crash or no answer in time means Deny.
+ * Only exit code {@link ApprovalWindow#ALLOW_EXIT_CODE} means Allow; anything else, a crash or no answer in time means Deny.
  */
 public final class WindowApprovals implements Approvals {
     private final Path asksDir;
@@ -51,7 +51,7 @@ public final class WindowApprovals implements Approvals {
             p = new ProcessBuilder(launcher.apply(question)).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
             if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) return false;
-            return p.exitValue() == 0;
+            return p.exitValue() == ApprovalWindow.ALLOW_EXIT_CODE;
         } catch (IOException | RuntimeException e) {
             System.err.println("[vcc-workbench] the Allow window couldn't open: " + e.getMessage());
             return false;

@@ -23,15 +23,32 @@ import java.nio.file.Path;
 
 /**
  * The Allow/Deny window, run as its own program by {@link WindowApprovals}.
- * Usage: ApprovalWindow <question file: title on line 1, body after>. Exit 0 = Allow, 1 = Deny or no answer.
+ * Usage: ApprovalWindow <question file: title on line 1, body after>. Exit 73 = Allow; any other exit (Deny, no answer,
+ * a crash) means Deny.
  * A normal window with a taskbar button, always on top, Deny focused, closes as Deny after 120 seconds.
  */
 public final class ApprovalWindow {
     static final int TIMEOUT_SECONDS = 120;
+    /** The only exit code that means Allow. 0 and 1 never do: a crashed window program can end with either. */
+    public static final int ALLOW_EXIT_CODE = 73;
 
     private ApprovalWindow() {}
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        // Any failure anywhere ends the program as Deny.
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            System.err.println("[vcc-workbench] Allow window failed: " + e);
+            Runtime.getRuntime().halt(1);
+        });
+        try {
+            run(args);
+        } catch (Throwable e) {
+            System.err.println("[vcc-workbench] Allow window failed: " + e);
+            Runtime.getRuntime().halt(1);
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         String text = Files.readString(Path.of(args[0]), StandardCharsets.UTF_8);
         int nl = text.indexOf('\n');
         String title = nl < 0 ? text : text.substring(0, nl);
@@ -41,7 +58,7 @@ public final class ApprovalWindow {
         } catch (Exception ignored) {
             // default look is fine
         }
-        SwingUtilities.invokeLater(() -> show(title, body));
+        SwingUtilities.invokeAndWait(() -> show(title, body));
     }
 
     private static void show(String title, String body) {
@@ -73,7 +90,7 @@ public final class ApprovalWindow {
         deny.setPreferredSize(new Dimension(110, 34));
         allow.setPreferredSize(new Dimension(110, 34));
         deny.addActionListener(e -> System.exit(1));
-        allow.addActionListener(e -> System.exit(0));
+        allow.addActionListener(e -> System.exit(ALLOW_EXIT_CODE));
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 12));
         buttons.add(deny);
         buttons.add(allow);
