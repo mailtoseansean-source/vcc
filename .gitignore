@@ -1,0 +1,10 @@
+.gradle/
+build/
+out/
+run/
+*.class
+.idea/
+*.iml
+.vscode/
+.superpowers/
+/core-test-out/
