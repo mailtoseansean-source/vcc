@@ -425,6 +425,28 @@ public class WinSandboxTest {
         assertEquals("on this (admin) runner the launches already set everything up", "", launcher.setupNeeded(ws));
     }
 
+    @Test public void flagsSurviveGrantAndRevokeOnRealFolders() throws Throwable {
+        String cap = launcher.parentListSid();
+        Path prot = Files.createDirectories(base.resolve("acl-protected"));
+        new ProcessBuilder("icacls", prot.toString(), "/inheritance:d").start().waitFor(); // makes the DACL "P" (protected)
+        for (Path f : List.of(prot, base, Path.of(System.getProperty("user.home")))) {
+            String before = ParentAcl.read(f);
+            boolean had = ParentAcl.has(before, cap);
+            if (had) {
+                ParentAcl.revoke(f, cap);
+                before = ParentAcl.read(f);
+            }
+            assertTrue(ParentAcl.grant(f, cap, base.resolve("acl-backup2")));
+            String after = ParentAcl.read(f);
+            System.out.println("FLAGS " + f + ": before " + before + "\n  after " + after);
+            assertEquals(ParentAcl.daclFlags(before), ParentAcl.daclFlags(after));
+            assertEquals(before.toUpperCase(), ParentAcl.withoutAce(after, cap).toUpperCase());
+            ParentAcl.revoke(f, cap);
+            assertEquals(before.toUpperCase(), ParentAcl.read(f).toUpperCase());
+            if (had) ParentAcl.grant(f, cap, base.resolve("acl-backup2"));
+        }
+    }
+
     @Test public void parentEntryIsExactlyOneEntryAndUndoesCleanly() throws Throwable {
         Path f = Files.createDirectories(base.resolve("acl-roundtrip"));
         String cap = launcher.parentListSid();

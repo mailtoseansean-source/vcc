@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
+import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
 /**
  * The few Win32 calls the sandbox needs, through Java's Foreign Function and Memory API (Java 22+).
@@ -123,6 +124,9 @@ final class Win32 {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle ConvertSecurityDescriptorToStringSecurityDescriptorW = adv("ConvertSecurityDescriptorToStringSecurityDescriptorW",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle SetSecurityDescriptorControl = adv("SetSecurityDescriptorControl", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_SHORT, JAVA_SHORT));
+    static final short SE_DACL_AUTO_INHERIT_REQ = 0x0100, SE_DACL_AUTO_INHERITED = 0x0400, SE_DACL_PROTECTED = 0x1000;
+    static final int PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000, UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000;
     static final MethodHandle SetKernelObjectSecurity = adv("SetKernelObjectSecurity", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
     static final int READ_CONTROL = 0x00020000, WRITE_DAC = 0x00040000, FILE_SHARE_ALL = 0x7, OPEN_EXISTING = 3,
             FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, SE_FILE_OBJECT = 1, DACL_SECURITY_INFORMATION = 0x4;

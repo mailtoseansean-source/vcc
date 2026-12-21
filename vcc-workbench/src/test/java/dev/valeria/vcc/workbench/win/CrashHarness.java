@@ -23,7 +23,8 @@ public final class CrashHarness {
         Path home = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.crash/home"));
         Path tmp = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.crash/tmp"));
         WinSandboxLauncher l = new WinSandboxLauncher(Path.of(a[1]), ws);
-        List<Path> ro = List.of(Path.of(System.getProperty("java.home")), Path.of(a[2]));
+        List<Path> ro = new java.util.ArrayList<>(List.of(Path.of(System.getProperty("java.home"))));
+        for (String part : a[2].split(";")) ro.add(Path.of(part));
         Proc p = l.launch(new LaunchSpec(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED",
                 "-cp", a[2], SandboxProbe.class.getName(), "detach"), own, Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + home + " -Djava.io.tmpdir=" + tmp),
                 new Limits(1024, 100, 8), "vcc.probe.crash", List.of(own, home, tmp), ro, false, home, tmp));

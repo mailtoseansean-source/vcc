@@ -81,9 +81,17 @@ final class ParentAcl {
             }
             MemorySegment sd = psd.get(ADDRESS, 0);
             try {
+                // Keep the DACL's flags exactly: "P" (protected) and "AI" (auto-inherited). SetKernelObjectSecurity
+                // drops them unless the control bits ask for them and the matching (UN)PROTECTED flag is passed.
+                String flags = daclFlags(sddl);
+                boolean prot = flags.contains("P"), ai = flags.contains("AI");
+                short bits = (short) ((ai ? SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ : 0) | (prot ? SE_DACL_PROTECTED : 0));
+                short mask = (short) (SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ | SE_DACL_PROTECTED);
+                if ((int) SetSecurityDescriptorControl.invoke(st, sd, mask, bits) == 0) throw fail("SetSecurityDescriptorControl", lastError(st));
+                int info = DACL_SECURITY_INFORMATION | (prot ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
                 MemorySegment h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
                 try {
-                    if ((int) SetKernelObjectSecurity.invoke(st, h, DACL_SECURITY_INFORMATION, sd) == 0) {
+                    if ((int) SetKernelObjectSecurity.invoke(st, h, info, sd) == 0) {
                         throw fail("SetKernelObjectSecurity(" + folder + ")", lastError(st));
                     }
                 } finally {
@@ -93,6 +101,12 @@ final class ParentAcl {
                 MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
             }
         }
+    }
+
+    /** The flags after "D:" (P, AI, AR), or "". */
+    static String daclFlags(String sddl) {
+        Matcher m = DACL.matcher(sddl);
+        return m.find() ? m.group(1) : "";
     }
 
     private static final Pattern DACL = Pattern.compile("D:([A-Z]*)((?:\\([^)]*\\))*)");
@@ -143,8 +157,10 @@ final class ParentAcl {
         String check = read(folder);
         if (!withoutAce(check, capSid).equalsIgnoreCase(before) || !has(check, capSid)) {
             write(folder, before);
-            throw new WorkbenchException("The permissions on " + folder + " didn't come out as expected, so they were put back. Expected "
-                    + after + " but read " + check + ".");
+            String restored = read(folder);
+            throw new WorkbenchException("The permissions on " + folder + " didn't come out as expected, so they were put back"
+                    + (restored.equalsIgnoreCase(before) ? "" : " (WARNING: the restore also differs: " + restored + "; the original is saved in " + backup + ")")
+                    + ". Expected " + after + " but read " + check + ".");
         }
         return true;
     }
@@ -153,8 +169,10 @@ final class ParentAcl {
     static void revoke(Path folder, String capSid) throws Throwable {
         String now = read(folder);
         if (!has(now, capSid)) return;
-        write(folder, withoutAce(now, capSid));
-        if (has(read(folder), capSid)) throw new WorkbenchException("The entry on " + folder + " is still there after removing it.");
+        String want = withoutAce(now, capSid);
+        write(folder, want);
+        String got = read(folder);
+        if (!got.equalsIgnoreCase(want)) throw new WorkbenchException("After removing the entry, " + folder + " reads " + got + " instead of " + want + ".");
     }
 
     static String backupName(Path folder) {

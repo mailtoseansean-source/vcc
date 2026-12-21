@@ -31,6 +31,12 @@ public class ParentAclTest {
         assertEquals(0x1 | 0x20 | 0x80 | 0x100000, mask);
     }
 
+    @Test public void flagsAreRead() {
+        assertEquals("PAI", ParentAcl.daclFlags("D:PAI(A;;FA;;;SY)"));
+        assertEquals("AI", ParentAcl.daclFlags("D:AI(A;;FA;;;SY)"));
+        assertEquals("", ParentAcl.daclFlags("D:(A;;FA;;;SY)"));
+    }
+
     @Test(expected = dev.valeria.vcc.workbench.WorkbenchException.class) public void unexpectedTextIsRefused() throws Exception {
         ParentAcl.withAce("O:BAG:SY", CAP);
     }
