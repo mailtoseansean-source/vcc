@@ -108,7 +108,8 @@ public class WinEndToEndTest {
                     new Limits(512, 10, 4), "vcc.server.e2e", List.of(dir, o[0], o[1]), List.of(jdk, classes), false, o[0], o[1]));
             try (relay) {
                 BufferedReader r = new BufferedReader(new InputStreamReader(relay.output(), StandardCharsets.UTF_8));
-                String line = r.readLine();
+                String line;
+                while ((line = r.readLine()) != null && !line.contains("RELAY READY")) System.out.println("RELAY inside: " + line);
                 System.out.println("RELAY inside: " + line);
                 int port;
                 try (java.net.ServerSocket free = new java.net.ServerSocket(0)) {

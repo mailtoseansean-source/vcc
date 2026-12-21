@@ -341,6 +341,27 @@ public class WinSandboxTest {
         }
     }
 
+    @Test public void reportTempFilesOnOtherKindsOfDriveLetter() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
+        List<String> free = new ArrayList<>();
+        for (char c = 'Q'; c >= 'K' && free.size() < 2; c--) if (!Files.exists(Path.of(c + ":\\"))) free.add(c + ":");
+        assumeTrue(free.size() == 2);
+        String a = free.get(0), b = free.get(1);
+        new ProcessBuilder("subst", a, tmp.toString()).start().waitFor();
+        try {
+            Process outside = new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED", "-cp", classpath, SandboxProbe.class.getName(), "tempfile", a + "\\").redirectErrorStream(true).start();
+            System.out.println("TEMPFILE outside sandbox on a subst.exe letter: " + new String(outside.getInputStream().readAllBytes()).strip());
+            outside.waitFor();
+        } finally {
+            new ProcessBuilder("subst", a, "/d").start().waitFor();
+        }
+        // The helper's own letter, seen from outside the sandbox.
+        String letter = launcher.describe().replaceAll(".*Drive letters: ", "").split(";")[0].split(" = ")[0].strip();
+        Process out2 = new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED", "-cp", classpath, SandboxProbe.class.getName(), "tempfile", letter + "\\sandboxes\\vcc.probe.a\\tmp").redirectErrorStream(true).start();
+        System.out.println("TEMPFILE outside sandbox on the helper's letter " + letter + ": " + new String(out2.getInputStream().readAllBytes()).strip());
+        out2.waitFor();
+    }
+
     @Test public void reportTempFilesOnTheDriveLetter() throws Exception {
         System.out.println("TEMPFILE inside sandbox (drive letter): " + run("tempfile", tmp.toString()).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
         Process outside = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED", "-cp", classpath,
