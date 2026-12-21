@@ -115,7 +115,7 @@ public final class JobRunner implements AutoCloseable {
         return start(kind, testSpec(command, dir, env), limit, true);
     }
 
-    private Job start(String kind, LaunchSpec spec, Duration limit, boolean console)
+    private synchronized Job start(String kind, LaunchSpec spec, Duration limit, boolean console)
             throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
         if (blocked.isPresent()) throw new WorkbenchException(blocked.get());
@@ -139,7 +139,9 @@ public final class JobRunner implements AutoCloseable {
             if (console) in = new java.io.OutputStreamWriter(p.input(), StandardCharsets.UTF_8);
             else p.input().close(); // build jobs get no console input
             job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
-            job.writable = List.copyOf(spec.readWrite());
+            List<Path> writable = new java.util.ArrayList<>(spec.readWrite());
+            writable.addAll(p.extraStorage());
+            job.writable = List.copyOf(writable);
             job.sandbox = spec.sandboxName();
             job.diskLimitBytes = spec.limits().diskMb() * 1024L * 1024L;
             jobs.put(id, job);
@@ -164,6 +166,23 @@ public final class JobRunner implements AutoCloseable {
         return job;
     }
 
+    /**
+     * Once no other running job uses the sandbox, the launcher removes what it kept outside the workspace.
+     * Synchronized with start(), so a new job in the same sandbox can't start halfway through a release.
+     */
+    private synchronized void releaseIfIdle(Job ended) {
+        String sandbox = ended.sandbox;
+        if (sandbox == null || sandbox.isEmpty()) return;
+        for (Job other : jobs.values()) {
+            if (other != ended && sandbox.equals(other.sandbox) && other.state() == Job.State.RUNNING) return;
+        }
+        try {
+            launcher.release(sandbox);
+        } catch (RuntimeException e) {
+            System.err.println("[vcc-workbench] couldn't release sandbox " + sandbox + ": " + e.getMessage());
+        }
+    }
+
     private void pump(Job job) {
         try {
             pumpOutput(job);
@@ -174,6 +193,7 @@ public final class JobRunner implements AutoCloseable {
             } catch (IOException | RuntimeException ignored) {
                 // already closed
             }
+            releaseIfIdle(job);
         }
     }
 
@@ -265,6 +285,7 @@ public final class JobRunner implements AutoCloseable {
                 long used = sizeUpTo(j.writable, j.diskLimitBytes + 1);
                 j.diskUsedBytes = used;
                 if (used > j.diskLimitBytes) {
+                    if (used == Long.MAX_VALUE) System.err.println("[vcc-workbench] job " + j.id() + ": a folder it can write became unreadable to the helper, so its disk use can't be checked; stopping it.");
                     kill(j, Job.State.DISK_LIMIT);
                     JsonObject d = new JsonObject();
                     d.addProperty("id", j.id());
@@ -278,24 +299,52 @@ public final class JobRunner implements AutoCloseable {
     }
 
     /** Total size of the folders, without following links, stopping once it passes {@code stopAt}. */
+    /** Every file and folder counts at least one 4 KB cluster, so millions of empty files can't dodge the limit. */
+    static final long MIN_ENTRY_BYTES = 4096;
+
+    /**
+     * Bytes used under the folders, counted up to {@code stopAt}. Fails closed: a folder or file the helper can't
+     * read (a sandbox could lock the helper out of its own files) returns Long.MAX_VALUE, which is over any limit.
+     * Only a file that disappears during the count is skipped. Not counted: NTFS alternate data streams; the 2 GB
+     * free-space floor still stops every job if those fill the drive.
+     */
     static long sizeUpTo(List<Path> folders, long stopAt) {
         long[] total = {0};
+        boolean[] unreadable = {false};
         for (Path f : folders) {
             if (total[0] > stopAt || !Files.isDirectory(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
             try {
                 Files.walkFileTree(f, new java.nio.file.SimpleFileVisitor<>() {
+                    @Override public java.nio.file.FileVisitResult preVisitDirectory(Path dir, java.nio.file.attribute.BasicFileAttributes a) {
+                        total[0] += MIN_ENTRY_BYTES;
+                        return total[0] > stopAt ? java.nio.file.FileVisitResult.TERMINATE : java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
                     @Override public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes a) {
-                        total[0] += a.size();
+                        total[0] += Math.max(MIN_ENTRY_BYTES, (a.size() + MIN_ENTRY_BYTES - 1) / MIN_ENTRY_BYTES * MIN_ENTRY_BYTES);
                         return total[0] > stopAt ? java.nio.file.FileVisitResult.TERMINATE : java.nio.file.FileVisitResult.CONTINUE;
                     }
 
                     @Override public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException e) {
+                        if (e instanceof java.nio.file.NoSuchFileException) return java.nio.file.FileVisitResult.CONTINUE;
+                        unreadable[0] = true;
+                        return java.nio.file.FileVisitResult.TERMINATE;
+                    }
+
+                    @Override public java.nio.file.FileVisitResult postVisitDirectory(Path dir, IOException e) {
+                        if (e != null && !(e instanceof java.nio.file.NoSuchFileException)) {
+                            unreadable[0] = true;
+                            return java.nio.file.FileVisitResult.TERMINATE;
+                        }
                         return java.nio.file.FileVisitResult.CONTINUE;
                     }
                 });
-            } catch (IOException ignored) {
-                // count what was reachable
+            } catch (java.nio.file.NoSuchFileException ignored) {
+                // the folder went away
+            } catch (IOException e) {
+                unreadable[0] = true;
             }
+            if (unreadable[0]) return Long.MAX_VALUE;
         }
         return total[0];
     }

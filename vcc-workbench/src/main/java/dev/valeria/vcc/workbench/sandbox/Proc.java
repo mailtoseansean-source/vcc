@@ -26,6 +26,14 @@ public interface Proc extends AutoCloseable {
     /** What is actually enforced for this process, in plain words. */
     String enforcement();
 
+    /**
+     * Folders outside its granted ones that the process can still fill, such as an AppContainer's own profile
+     * storage. They count toward the job's disk limit.
+     */
+    default java.util.List<java.nio.file.Path> extraStorage() {
+        return java.util.List.of();
+    }
+
     /** Peak memory and similar facts, or "" if unknown. */
     default String stats() {
         return "";

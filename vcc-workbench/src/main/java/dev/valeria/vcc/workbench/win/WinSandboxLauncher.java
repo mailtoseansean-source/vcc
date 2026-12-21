@@ -118,7 +118,10 @@ public final class WinSandboxLauncher implements Launcher {
                 String capSid = parentListSid();
                 for (Path p : spec.readWrite()) grants.ensureParents(capSid, p);
                 for (Path p : spec.readOnly()) grants.ensureParents(capSid, p);
-                return start(a, st, sid, spec, cmdline, block);
+                Path storage = containerFolder(a, sidString);
+                WinProc proc = (WinProc) start(a, st, sid, spec, cmdline, block);
+                proc.storage = storage;
+                return proc;
             } finally {
                 FreeSid.invoke(sid);
             }
@@ -171,6 +174,62 @@ public final class WinSandboxLauncher implements Launcher {
                 LocalFree.invoke(st, caps.get(ADDRESS, 0));
                 LocalFree.invoke(st, groups.get(ADDRESS, 0));
             }
+        }
+    }
+
+    /**
+     * The AppContainer's own storage folder (%LOCALAPPDATA%\\Packages\\<name> of the real user). The sandbox can
+     * write there, so it counts toward the disk limit; it is removed when the sandbox's last job ends.
+     * Fails closed: if Windows won't say where it is, nothing starts.
+     */
+    private static Path containerFolder(Arena a, String sidString) throws Throwable {
+        MemorySegment out = a.allocate(ADDRESS);
+        int hr = (int) GetAppContainerFolderPath.invoke(wstr(a, sidString), out);
+        if (hr != 0) throw new WinError("GetAppContainerFolderPath failed (HRESULT 0x" + Integer.toHexString(hr) + ")", hr);
+        MemorySegment p = out.get(ADDRESS, 0);
+        try {
+            return Path.of(readWstr(p));
+        } finally {
+            CoTaskMemFree.invoke(p);
+        }
+    }
+
+    /** Deletes the AppContainer profile (its registry hive and storage folder). Only VCC-made names. */
+    static void deleteProfile(String name) {
+        if (!name.startsWith("vcc.")) return;
+        try (Arena a = Arena.ofConfined()) {
+            int hr = (int) DeleteAppContainerProfile.invoke(wstr(a, name));
+            if (hr != 0) System.err.println("[vcc-workbench] DeleteAppContainerProfile(" + name + ") returned 0x" + Integer.toHexString(hr));
+        } catch (Throwable t) {
+            System.err.println("[vcc-workbench] couldn't delete sandbox profile " + name + ": " + t);
+        }
+    }
+
+    /** Where the named sandbox's own storage folder is (its profile is created if missing). */
+    static Path storageFolder(String name) throws Throwable {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment sid = containerSid(a, name);
+            try {
+                return containerFolder(a, sidString(a, st, sid));
+            } finally {
+                FreeSid.invoke(sid);
+            }
+        }
+    }
+
+    @Override public void release(String sandboxName) {
+        deleteProfile(sandboxName);
+    }
+
+    /** Profiles left by a crash: one per folder in VCC\\sandboxes (the selftest and probe names too). */
+    @Override public void cleanupStale(Path ws) {
+        Path boxes = ws.resolve("sandboxes");
+        if (!java.nio.file.Files.isDirectory(boxes, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        try (var s = java.nio.file.Files.list(boxes)) {
+            for (Path p : s.toList()) deleteProfile(p.getFileName().toString());
+        } catch (IOException e) {
+            System.err.println("[vcc-workbench] couldn't list old sandboxes: " + e.getMessage());
         }
     }
 

@@ -21,6 +21,19 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
  * Prints one "PROBE <action> OK|DENIED ..." line. Everything it touches is test data made for the purpose.
  */
 public final class SandboxProbe {
+    /** True only for a refusal by Windows: access denied, a missing privilege, or a blocked name lookup or socket. */
+    static boolean denied(Throwable t) {
+        if (t instanceof java.nio.file.AccessDeniedException || t instanceof java.net.UnknownHostException || t instanceof SecurityException) return true;
+        String m = String.valueOf(t.getMessage()).toLowerCase(java.util.Locale.ROOT);
+        if (t instanceof java.nio.file.FileSystemException f) {
+            String r = String.valueOf(f.getReason()).toLowerCase(java.util.Locale.ROOT);
+            return r.contains("denied") || r.contains("privilege") || m.contains("access is denied");
+        }
+        if (t instanceof java.net.SocketException) return m.contains("denied") || m.contains("forbidden") || m.contains("permission");
+        if (t instanceof IOException) return m.contains("access is denied");
+        return false;
+    }
+
     public static void main(String[] a) throws Exception {
         String action = a[0];
         try {
@@ -180,7 +193,8 @@ public final class SandboxProbe {
                 default -> out(action, "UNKNOWN");
             }
         } catch (Throwable t) {
-            out(action, "DENIED " + t);
+            // DENIED only when Windows actually refused; any other failure is an ERROR, which no check counts as a pass.
+            out(action, (denied(t) ? "DENIED " : "ERROR ") + t);
         }
         System.out.flush();
     }

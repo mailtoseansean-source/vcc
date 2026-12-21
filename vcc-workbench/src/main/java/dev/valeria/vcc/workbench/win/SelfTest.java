@@ -78,6 +78,9 @@ final class SelfTest {
                 check("blocked: hard link to a file in your home folder", "PROBE hardlink DENIED", false, limits(), List.of(), "hardlink", own.resolve("hard-" + UUID.randomUUID()).toString(), f.toString()));
         check("blocked: starting a process outside the job", "PROBE breakaway DENIED error 5", false, limits(), List.of(), "breakaway");
         detachedCheck();
+        junctionCheck(userHome);
+        hostLoopbackCheck();
+        storageCheck();
         try {
             Files.deleteIfExists(docTarget);
         } catch (Exception ignored) {
@@ -172,8 +175,13 @@ final class SelfTest {
     private void memoryCheck() {
         try {
             String out = output(false, new Limits(512, 100, 8), List.of("-Xmx3g"), "alloc", "1536");
-            record(!out.contains("PROBE alloc OK"), "limit: 512 MB memory cap stops a 1.5 GB allocation",
-                    out.lines().filter(s -> s.startsWith("PROBE") || s.contains("memory")).findFirst().orElse("stopped"));
+            // Passes only with proof: the probe ran (it allocated at least once), never got past the cap, and didn't finish.
+            int most = 0;
+            Matcher m = Pattern.compile("(?m)^allocated (\\d+) MB").matcher(out);
+            while (m.find()) most = Math.max(most, Integer.parseInt(m.group(1)));
+            boolean ok = most >= 64 && most <= 512 && !out.contains("PROBE alloc OK");
+            record(ok, "limit: 512 MB memory cap stops a 1.5 GB allocation",
+                    most == 0 ? "the probe never allocated anything, so the cap wasn't shown: " + out.strip() : "stopped after " + most + " MB");
         } catch (Exception e) {
             record(false, "memory cap", e.getMessage());
         }
@@ -181,7 +189,8 @@ final class SelfTest {
 
     private void cpuCheck() {
         try {
-            String out = output(false, new Limits(1024, 10, 8), List.of(), "spin", "4", "5000");
+            // One busy thread per core, so without the cap it would use the whole CPU.
+            String out = output(false, new Limits(1024, 10, 8), List.of(), "spin", String.valueOf(Runtime.getRuntime().availableProcessors()), "5000");
             Matcher m = Pattern.compile("CPU (\\d+) WALL (\\d+) CORES (\\d+)").matcher(out);
             if (!m.find()) {
                 record(false, "limit: 10% CPU cap", out.strip());
@@ -194,6 +203,69 @@ final class SelfTest {
         } catch (Exception e) {
             record(false, "CPU cap", e.getMessage());
         }
+    }
+
+    /** A junction from the sandbox's own folder to your home folder must not give it a way in. */
+    private void junctionCheck(String userHome) {
+        withFile(Path.of(userHome, "vcc-selftest-junction-canary.txt"), "personal test data", f -> {
+            Path j = own.resolve("junction-" + UUID.randomUUID());
+            String made = output(false, limits(), List.of(), "exec", "cmd.exe", "/c", "mklink", "/J", j.toString(), userHome);
+            boolean refused = !made.contains("Junction created");
+            String read = output(false, limits(), List.of(), "read", j.resolve(f.getFileName()).toString());
+            record(refused || read.contains("PROBE read DENIED"), "blocked: reaching your home folder through a junction",
+                    refused ? "making the junction was refused" : "junction was made, but reading through it: " + line(read));
+            try {
+                Files.deleteIfExists(j);
+            } catch (Exception ignored) {
+                // never made
+            }
+        });
+    }
+
+    /** A program on your PC listening on localhost must not be reachable from the sandbox. */
+    private void hostLoopbackCheck() {
+        try (java.net.ServerSocket ss = new java.net.ServerSocket()) {
+            ss.bind(new java.net.InetSocketAddress("127.0.0.1", 0));
+            ss.setSoTimeout(1);
+            java.util.concurrent.atomic.AtomicBoolean accepted = new java.util.concurrent.atomic.AtomicBoolean();
+            Thread t = new Thread(() -> {
+                try {
+                    ss.setSoTimeout(20000);
+                    ss.accept().close();
+                    accepted.set(true);
+                } catch (Exception ignored) {
+                    // nothing connected
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            String out = output(false, limits(), List.of(), "connect", "127.0.0.1", String.valueOf(ss.getLocalPort()));
+            ss.close();
+            t.join(2000);
+            record(!accepted.get() && !out.contains("PROBE connect OK"), "blocked: connecting to programs on your PC (localhost)", line(out));
+        } catch (Exception e) {
+            record(false, "localhost check", e.toString());
+        }
+    }
+
+    /** The AppContainer's own storage folder (outside VCC) is writable by design; it must be gone once released. */
+    private void storageCheck() {
+        try {
+            Path storage = WinSandboxLauncher.storageFolder("vcc.selftest");
+            Path f = storage.resolve("AC").resolve("vcc-selftest-storage.txt");
+            String out = output(false, limits(), List.of(), "write", f.toString());
+            boolean wrote = out.contains("PROBE write OK");
+            launcher.release("vcc.selftest");
+            boolean gone = !Files.exists(storage);
+            record(gone, "cleaned up: the sandbox's own storage folder is removed when it is released",
+                    (wrote ? "the sandbox wrote there (expected), " : "the sandbox couldn't write there, ") + (gone ? "and it is gone now" : "but it is still there: " + storage));
+        } catch (Throwable e) {
+            record(false, "sandbox storage cleanup", e.toString());
+        }
+    }
+
+    private static String line(String out) {
+        return out.lines().filter(s -> s.startsWith("PROBE")).findFirst().orElse(out.strip());
     }
 
     private void processCheck() {

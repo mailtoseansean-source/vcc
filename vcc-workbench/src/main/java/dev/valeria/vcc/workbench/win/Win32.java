@@ -31,6 +31,7 @@ final class Win32 {
     private static final SymbolLookup USERENV = SymbolLookup.libraryLookup("userenv", LIBS);
     private static final SymbolLookup KERNELBASE = SymbolLookup.libraryLookup("kernelbase", LIBS);
     private static final SymbolLookup USER32 = SymbolLookup.libraryLookup("user32", LIBS);
+    private static final SymbolLookup OLE32 = SymbolLookup.libraryLookup("ole32", LIBS);
 
     static final StructLayout CAPTURE = Linker.Option.captureStateLayout();
     private static final VarHandle LAST_ERROR = CAPTURE.varHandle(MemoryLayout.PathElement.groupElement("GetLastError"));
@@ -139,6 +140,9 @@ final class Win32 {
     static final MethodHandle FreeSid = LINKER.downcallHandle(ADVAPI32.find("FreeSid").orElseThrow(), FunctionDescriptor.of(ADDRESS, ADDRESS));
     static final MethodHandle DeriveCapabilitySidsFromName = LINKER.downcallHandle(KERNELBASE.find("DeriveCapabilitySidsFromName").orElseThrow(),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS), Linker.Option.captureCallState("GetLastError"));
+    static final MethodHandle DeleteAppContainerProfile = env("DeleteAppContainerProfile", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    static final MethodHandle GetAppContainerFolderPath = env("GetAppContainerFolderPath", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle CoTaskMemFree = LINKER.downcallHandle(OLE32.find("CoTaskMemFree").orElseThrow(), FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle CreateAppContainerProfile = env("CreateAppContainerProfile", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
     static final MethodHandle DeriveAppContainerSidFromAppContainerName = env("DeriveAppContainerSidFromAppContainerName", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
 

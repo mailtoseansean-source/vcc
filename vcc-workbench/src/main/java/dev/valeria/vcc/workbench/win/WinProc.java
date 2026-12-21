@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
 import java.time.Duration;
 
 import static dev.valeria.vcc.workbench.win.Win32.*;
@@ -37,6 +38,14 @@ final class WinProc implements Proc {
     private volatile String finalStats = "";
     private final InputStream output;
     private final OutputStream input;
+
+    /** The AppContainer's own storage folder; set by the launcher right after start. */
+    volatile Path storage;
+
+    @Override public java.util.List<Path> extraStorage() {
+        Path s = storage;
+        return s == null ? java.util.List.of() : java.util.List.of(s);
+    }
 
     WinProc(MemorySegment job, MemorySegment process, MemorySegment outRead, MemorySegment inWrite, long pid, String enforcement) {
         this.job = job;

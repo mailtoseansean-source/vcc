@@ -92,6 +92,90 @@ public class JobRunnerTest {
         }
     }
 
+    /** A launcher that adds a storage folder (like an AppContainer's own profile folder) and records releases. */
+    private static final class StorageLauncher implements dev.valeria.vcc.workbench.sandbox.Launcher {
+        final Path storage;
+        final List<String> released = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final dev.valeria.vcc.workbench.sandbox.PlainLauncher plain = new dev.valeria.vcc.workbench.sandbox.PlainLauncher();
+
+        StorageLauncher(Path storage) {
+            this.storage = storage;
+        }
+
+        @Override public dev.valeria.vcc.workbench.sandbox.Proc launch(dev.valeria.vcc.workbench.sandbox.LaunchSpec spec) throws WorkbenchException, java.io.IOException {
+            dev.valeria.vcc.workbench.sandbox.Proc p = plain.launch(spec);
+            return new dev.valeria.vcc.workbench.sandbox.Proc() {
+                public java.io.InputStream output() { return p.output(); }
+                public java.io.OutputStream input() { return p.input(); }
+                public boolean waitFor(Duration max) throws InterruptedException { return p.waitFor(max); }
+                public int exitCode() { return p.exitCode(); }
+                public long pid() { return p.pid(); }
+                public void kill() { p.kill(); }
+                public String enforcement() { return p.enforcement(); }
+                public List<Path> extraStorage() { return List.of(storage); }
+                public void close() throws java.io.IOException { p.close(); }
+            };
+        }
+
+        @Override public void release(String sandboxName) {
+            released.add(sandboxName);
+        }
+
+        @Override public String describe() {
+            return "test";
+        }
+    }
+
+    @Test public void containerStorageCountsTowardTheDiskLimit() throws Exception {
+        long before = JobRunner.diskEverySeconds;
+        JobRunner.diskEverySeconds = 1;
+        Path root = tmp.getRoot().toPath();
+        Path storage = tmp.newFolder("ac-storage").toPath();
+        StorageLauncher l = new StorageLauncher(storage);
+        try (JobRunner r = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()), JobRunner.DEFAULT_MAX_LOG_BYTES, l)) {
+            Path dir = tmp.newFolder("disk2").toPath();
+            Job j = r.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "head -c 40000000 /dev/zero > '" + storage + "/big.bin'; sleep 30"), dir, Map.of(),
+                    new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8, 16), "vcc.test", List.of(dir), List.of(), false), Duration.ofSeconds(60));
+            assertEquals(Job.State.DISK_LIMIT, j.waitFor(Duration.ofSeconds(20)));
+        } finally {
+            JobRunner.diskEverySeconds = before;
+        }
+    }
+
+    @Test public void theSandboxIsReleasedWhenItsJobEnds() throws Exception {
+        Path root = tmp.getRoot().toPath();
+        StorageLauncher l = new StorageLauncher(tmp.newFolder("ac2").toPath());
+        try (JobRunner r = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()), JobRunner.DEFAULT_MAX_LOG_BYTES, l)) {
+            Path dir = tmp.newFolder("rel").toPath();
+            Job j = r.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "true"), dir, Map.of(),
+                    new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8, 16), "vcc.rel", List.of(dir), List.of(), false), Duration.ofSeconds(60));
+            j.waitFor(Duration.ofSeconds(20));
+            for (int i = 0; i < 50 && l.released.isEmpty(); i++) Thread.sleep(100);
+            assertEquals(List.of("vcc.rel"), l.released);
+        }
+    }
+
+    @Test public void aFolderTheHelperCantReadCountsAsOverTheLimit() throws Exception {
+        org.junit.Assume.assumeFalse("root reads everything", "root".equals(System.getProperty("user.name")));
+        Path dir = tmp.newFolder("hidden").toPath();
+        Path locked = Files.createDirectories(dir.resolve("locked"));
+        Files.writeString(locked.resolve("x"), "x");
+        java.io.File f = locked.toFile();
+        assertTrue(f.setReadable(false, false) && f.setExecutable(false, false));
+        try {
+            assertEquals(Long.MAX_VALUE, JobRunner.sizeUpTo(List.of(dir), 1000));
+        } finally {
+            f.setReadable(true, false);
+            f.setExecutable(true, false);
+        }
+    }
+
+    @Test public void manyEmptyFilesStillUseSpace() throws Exception {
+        Path dir = tmp.newFolder("empties").toPath();
+        for (int i = 0; i < 100; i++) Files.createFile(dir.resolve("e" + i));
+        assertTrue(JobRunner.sizeUpTo(List.of(dir), Long.MAX_VALUE - 1) >= 100L * 4096);
+    }
+
     @Test public void oldJobLogsArePrunedToTheCap() throws Exception {
         java.nio.file.Path jobs = tmp.getRoot().toPath().resolve("logs/jobs");
         java.nio.file.Files.createDirectories(jobs);

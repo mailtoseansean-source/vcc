@@ -63,6 +63,7 @@ public final class Main {
         WorkbenchLog log = new WorkbenchLog(logs, clock);
         StopSwitch stop = new StopSwitch(ws.root());
         dev.valeria.vcc.workbench.sandbox.Launcher launcher = chooseLauncher(unsandboxed, ws.root());
+        launcher.cleanupStale(ws.root()); // profiles a crashed helper left behind
         JobRunner runner = new JobRunner(logs, stop, log, JobRunner.DEFAULT_MAX_LOG_BYTES, launcher);
         Runtime.getRuntime().addShutdownHook(new Thread(runner::close));
         Optional<Path> javaOverride = java;

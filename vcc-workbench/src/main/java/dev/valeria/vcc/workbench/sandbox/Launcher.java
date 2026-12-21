@@ -14,6 +14,14 @@ public interface Launcher {
     }
 
     /** Anything Sean has to set up once before jobs can start, or "" when nothing is needed. */
+    /** Called after the last job in a sandbox ends: removes anything the sandbox kept outside the workspace. */
+    default void release(String sandboxName) {
+    }
+
+    /** Called at helper start: removes what earlier sandboxes left behind (for example after a crash). */
+    default void cleanupStale(java.nio.file.Path workspace) {
+    }
+
     default String setupNeeded(java.nio.file.Path workspace) {
         return "";
     }
