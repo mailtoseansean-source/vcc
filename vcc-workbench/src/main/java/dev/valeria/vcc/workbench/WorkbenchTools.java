@@ -326,7 +326,7 @@ public final class WorkbenchTools {
                     + "\nInternet: " + (internet ? "YES, for this build only" : "no (offline build)") + "\n\n"
                     + (pin ? "PINNING: this run records the checksums every later build is checked against:\n  Gradle download SHA-256 (from gradle.org): " + pinnedSha
                             + "\n  every dependency's SHA-256, written to " + GradlePins.METADATA + " (trusted as downloaded now).\n\n" : "") + what
-                    + "\n\nThe build runs inside a Windows sandbox, but build scripts are still code you are choosing to run. Allow only if you expect this."
+                    + "\n\nThe build runs inside a Windows sandbox, but its build scripts, source code and tests all run as code you are choosing to run. Allow only if you expect this."
                     + preview(project, gradleHome, withoutRequest(show));
             boolean ok = ask.ask("Allow this build?", body);
             JsonObject d = obj("key", key);
@@ -360,6 +360,13 @@ public final class WorkbenchTools {
                 return refuse("gradle_pin", a, e.getMessage());
             }
         }
+        String distNote;
+        try {
+            distNote = GradlePins.freshDistribution(ws.root(), project, gradleHome);
+        } catch (WorkbenchException e) {
+            return refuse("gradle_run", a, e.getMessage());
+        }
+        if (!distNote.isEmpty()) log.event("gradle_dist", obj("note", distNote));
         List<String> cmd = new ArrayList<>();
         cmd.add(project.resolve(Workspace.wrapperName()).toString());
         cmd.addAll(tasks);
@@ -657,6 +664,18 @@ public final class WorkbenchTools {
         return out;
     }
 
+    /** SHA-256 of the helper's own jar (or "dev" when running from classes): a new helper build asks again. */
+    static final String HELPER_HASH = helperHash();
+
+    private static String helperHash() {
+        try {
+            Path jar = Path.of(WorkbenchTools.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return Files.isRegularFile(jar) ? BuildFingerprint.sha256(Files.readAllBytes(jar)) : "dev";
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
     /** The parts of a build request an approval is bound to, as pseudo-files so changes show up by name. */
     static Map<String, String> request(List<String> tasks, List<String> flags, boolean internet, String box, String writes, String gradleHome) {
         Map<String, String> m = new java.util.TreeMap<>();
@@ -665,8 +684,7 @@ public final class WorkbenchTools {
         m.put("@internet", String.valueOf(internet));
         m.put("@sandbox", box);
         m.put("@writes", writes + ", " + gradleHome);
-        String v = WorkbenchTools.class.getPackage().getImplementationVersion();
-        m.put("@helper", v == null ? "dev" : v);
+        m.put("@helper", HELPER_HASH);
         return m;
     }
 

@@ -71,6 +71,57 @@ public final class GradlePins {
         return sha;
     }
 
+    /**
+     * Before every build: the Gradle download in this project's Gradle home must still match the pinned SHA-256
+     * (a mismatching or unknown zip is deleted, so the next internet build downloads and checks it again), and the
+     * unpacked copy is removed so the wrapper unpacks it fresh from the checked zip. Earlier builds could have
+     * changed the unpacked files; they can't change a zip without the check noticing.
+     * Returns a short note for the build report.
+     */
+    public static String freshDistribution(Path base, Path project, Path gradleHome) throws IOException, WorkbenchException {
+        String sha = load(base, project.resolve(PROPS)).getProperty("distributionSha256Sum", "").toLowerCase(java.util.Locale.ROOT);
+        Path dists = gradleHome.resolve("wrapper").resolve("dists");
+        if (!Files.isDirectory(dists, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return "";
+        int verified = 0, removed = 0;
+        try (var names = Files.list(dists)) {
+            for (Path name : names.toList()) {
+                if (!Files.isDirectory(name, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                try (var hashes = Files.list(name)) {
+                    for (Path h : hashes.toList()) {
+                        if (!Files.isDirectory(h, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                        try (var items = Files.list(h)) {
+                            for (Path item : items.toList()) {
+                                String n = item.getFileName().toString();
+                                if (n.endsWith(".zip") && Files.isRegularFile(item, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                    if (BuildFingerprint.sha256(Files.readAllBytes(item)).equals(sha)) {
+                                        verified++;
+                                    } else {
+                                        Files.delete(item);
+                                        removed++;
+                                    }
+                                } else if (!n.endsWith(".lck")) {
+                                    deleteTree(item); // the unpacked Gradle and its .ok marker: unpacked again from the checked zip
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return removed > 0 ? "Removed " + removed + " Gradle download(s) that didn't match the pinned checksum.\n" : verified > 0 ? "" : "";
+    }
+
+    private static void deleteTree(Path p) throws IOException {
+        if (Files.isSymbolicLink(p) || !Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Files.deleteIfExists(p);
+            return;
+        }
+        try (var s = Files.list(p)) {
+            for (Path c : s.toList()) deleteTree(c);
+        }
+        Files.deleteIfExists(p);
+    }
+
     /** Writes distributionSha256Sum into the wrapper properties, keeping every other line. */
     public static void pinWrapper(Path base, Path project, String sha) throws IOException, WorkbenchException {
         Path props = project.resolve(PROPS);

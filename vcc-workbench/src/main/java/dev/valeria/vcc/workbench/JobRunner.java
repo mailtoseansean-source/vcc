@@ -119,6 +119,13 @@ public final class JobRunner implements AutoCloseable {
             throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
         if (blocked.isPresent()) throw new WorkbenchException(blocked.get());
+        // One job per sandbox (the relay runs beside its server): a build can't change files while another run of
+        // the same project is being checked or started.
+        for (Job other : jobs.values()) {
+            if (other.state() == Job.State.RUNNING && spec.sandboxName().equals(other.sandbox) && !kind.equals("relay") && !other.kind().equals("relay")) {
+                throw new WorkbenchException("Another job (" + other.id() + ") is still running in sandbox " + spec.sandboxName() + ". Wait for it or cancel it first.");
+            }
+        }
         if (lowDisk || freeBytes() < MIN_FREE_BYTES) {
             throw new WorkbenchException("Less than " + MIN_FREE_BYTES / (1024 * 1024 * 1024) + " GB free on the workspace drive, so no job starts. Free some space first.");
         }
@@ -133,6 +140,7 @@ public final class JobRunner implements AutoCloseable {
             else p.input().close(); // build jobs get no console input
             job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
             job.writable = List.copyOf(spec.readWrite());
+            job.sandbox = spec.sandboxName();
             job.diskLimitBytes = spec.limits().diskMb() * 1024L * 1024L;
             jobs.put(id, job);
             pruneJobLogs();

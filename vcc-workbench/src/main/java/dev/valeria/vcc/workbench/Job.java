@@ -13,6 +13,7 @@ public final class Job {
     volatile java.util.List<Path> writable = java.util.List.of();
     volatile long diskLimitBytes = Long.MAX_VALUE;
     volatile long diskUsedBytes;
+    volatile String sandbox = "";
 
     private final String id;
     private final String kind;
