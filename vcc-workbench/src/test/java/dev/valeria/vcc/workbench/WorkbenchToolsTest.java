@@ -93,7 +93,7 @@ public class WorkbenchToolsTest {
         Set<String> names = new java.util.HashSet<>();
         list.forEach(e -> names.add(e.getAsJsonObject().get("name").getAsString()));
         assertEquals(Set.of("workbench_status", "workspace_init", "java_info", "gradle_run", "job_status",
-                "job_cancel", "emergency_stop", "paper_download", "server_create", "server_accept_eula", "server_install",
+                "job_cancel", "emergency_stop", "sandbox_selftest", "paper_download", "server_create", "server_accept_eula", "server_install",
                 "server_start", "server_command", "server_log", "server_stop"), names);
     }
 

@@ -121,6 +121,12 @@ public final class WorkbenchTools {
                 "{" + nameProp + ",\"lines\":{\"type\":\"integer\"}}", true, false, "name"), this::serverLog);
         r.register(def("server_stop", "Stops a test server cleanly (saves the world), killing it after 60 s if it hangs.",
                 "{" + nameProp + "}", false, true, "name"), this::serverStop);
+        r.register(def("sandbox_selftest", "Runs harmless simulated violations inside the real sandbox on this PC (file, registry, environment, network, memory, CPU, process and escape checks, plus two controls) and reports each result. Takes about a minute.",
+                "{}", false, false), a -> {
+                    if (stop.isOn()) return refuse("sandbox_selftest", a, StopSwitch.MESSAGE);
+                    String out = runner.sandboxSelfTest(ws.root());
+                    return out.startsWith("SANDBOX SELF-TEST PASSED") ? ToolResult.text(out) : ToolResult.error(out);
+                });
         r.register(def("emergency_stop", "Kills every running job and server and blocks new ones until Sean deletes VCC\\STOP.",
                 "{\"reason\":{\"type\":\"string\"}}", false, true), this::emergencyStop);
     }

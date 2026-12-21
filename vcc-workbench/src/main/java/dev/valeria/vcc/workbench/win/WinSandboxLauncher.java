@@ -50,6 +50,10 @@ public final class WinSandboxLauncher implements Launcher {
         return "Windows AppContainer + Job Object (enforced by Windows: only granted folders, network only when allowed, hard memory/CPU/process limits, no breakaway, kill on close)";
     }
 
+    @Override public String selfTest(Path workspace) throws Exception {
+        return new SelfTest(this, workspace).run();
+    }
+
     @Override public Proc launch(LaunchSpec spec) throws WorkbenchException, IOException {
         spec.check();
         String cmdline = WinCommandLine.build(spec.command(), systemRoot);

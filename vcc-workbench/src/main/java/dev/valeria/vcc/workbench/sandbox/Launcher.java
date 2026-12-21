@@ -8,6 +8,11 @@ import java.io.IOException;
 public interface Launcher {
     Proc launch(LaunchSpec spec) throws WorkbenchException, IOException;
 
+    /** Runs harmless simulated violations inside the real sandbox and reports each result. */
+    default String selfTest(java.nio.file.Path workspace) throws Exception {
+        return "No sandbox self-test here: " + describe();
+    }
+
     /** One line for workbench_status. */
     String describe();
 }

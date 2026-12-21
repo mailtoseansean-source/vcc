@@ -83,6 +83,10 @@ public final class JobRunner implements AutoCloseable {
         return launcher.describe();
     }
 
+    public String sandboxSelfTest(Path workspace) throws Exception {
+        return launcher.selfTest(workspace);
+    }
+
     private static LaunchSpec testSpec(List<String> command, Path dir, Map<String, String> env) {
         return new LaunchSpec(command, dir, env, Limits.BUILD, "vcc.test", List.of(dir), List.of(), true);
     }

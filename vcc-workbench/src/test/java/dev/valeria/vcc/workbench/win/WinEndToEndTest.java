@@ -44,6 +44,12 @@ public class WinEndToEndTest {
         return new Path[]{Files.createDirectories(b.resolve("home")), Files.createDirectories(b.resolve("tmp"))};
     }
 
+    @Test public void selfTestPassesOnThisMachine() throws Exception {
+        String out = launcher.selfTest(ws);
+        System.out.println(out);
+        assertTrue(out, out.startsWith("SANDBOX SELF-TEST PASSED"));
+    }
+
     @Test public void gradleBuildsInsideTheSandbox() throws Exception {
         Path repo = Path.of(System.getProperty("user.dir")).getParent();
         Path project = Files.createDirectories(ws.resolve("plugins/e2e"));
