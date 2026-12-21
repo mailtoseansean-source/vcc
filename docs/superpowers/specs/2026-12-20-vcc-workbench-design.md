@@ -197,3 +197,40 @@ Limits, stated plainly: binding to 127.0.0.1 stops other computers from joining,
 paper-1.21.11-133.jar (52.3 MB, SHA-256 2b1e11c0...5e8db1) downloaded after Allow; test1 created; EULA accepted in the Allow window; examples/vcc-hello built in 20 s, installed, loaded ("VccHello 0.1.0 enabled on 1.21.11"), /vcchello answered, TPS 19.9, no errors or plugin warnings, stopped cleanly with all worlds saved.
 
 Found during the run: on first start Paper's own launcher downloads Mojang's official server jar (mojang_1.21.11.jar), and the server contacts Mojang's login services. This happens outside the Allow window. Both are Mojang's official hosts and online-mode needs them, but it shows the server process reaches the internet; stage 3 must cover it.
+
+## Stage 3 (0.3.0): Windows sandbox
+
+The helper runs on Java 25 (Foreign Function & Memory API, no new library). Builds and servers still run on Java 21.
+
+### Enforced by Windows (real enforcement)
+
+| What | How |
+|---|---|
+| Hard memory cap for the whole job (every process together) | Job Object JobMemoryLimit. Builds 6144 MB; servers heap + 1536 MB |
+| Hard CPU cap | Job Object CPU rate control, HARD_CAP. Builds and servers 75 % |
+| Process count | Job Object ActiveProcessLimit. Builds 32, servers 16 |
+| No escape from the job | No BREAKAWAY_OK or SILENT_BREAKAWAY_OK; a CREATE_BREAKAWAY_FROM_JOB attempt is refused (probe) |
+| Stop/emergency stop/time limit end everything | TerminateJobObject; KILL_ON_JOB_CLOSE also ends leftovers when the main process exits or the helper dies |
+| No run before limits | Limits set and read back; process created SUSPENDED, assigned, checked with IsProcessInJob, then resumed. Any failure ends it |
+| Files: only granted folders | AppContainer per project or server (vcc.build.<area>.<name>, vcc.server.<name>), granted with icacls: its own folder, the Gradle cache (builds), its own home/tmp under VCC\sandboxes, read-only Java |
+| Parent folders: names only | Shared capability "vccworkbenchparentlist" may list names (RD,RA,X,S, not inherited) in each parent of a granted folder, because Java's toRealPath needs it. It can't open files there. C:\ and C:\Users need a one-time admin grant |
+| Registry | AppContainer: no access to the user's HKCU keys (probe) |
+| Environment | Rebuilt from an allowlist (system values, the job's own, sandbox home/tmp). No user name, tokens or user PATH |
+| Network | Offline by default: no capability, no DNS, no connections (probe). Builds get internetClient (Gradle needs Maven). Servers get it only when Sean allows it for one session in an Allow window; online-mode follows it |
+| Fail closed | A launch that can't apply any of the above throws; nothing starts. If the sandbox can't load, every job is refused |
+
+### Still permission checks (helper rules, not Windows enforcement)
+
+Allow windows, build-script fingerprints, task and flag allowlists, server.properties checks (127.0.0.1, RCON, query, proxy forwarding), plugins only from builds/, console command length.
+
+### Known limits
+
+- Builds have outbound internet (Gradle needs Maven). A malicious build script can't read Sean's files, but can send what it can read (its project and the shared Gradle cache) anywhere.
+- The Gradle cache (VCC\.gradle-home) is shared by every build, so one project's build could tamper with cached artifacts used by another.
+- Grants persist on the granted folders until removed; the AppContainer profiles stay registered.
+- Joining a sandboxed test server from Sean's Minecraft client does not work: Windows blocks loopback connections into an AppContainer, and a LoopbackExempt entry did not change that in testing. Server testing is console-only for now.
+- Parent-folder listing reveals names (not contents) in C:\, C:\Users, Sean's home folder and VCC.
+
+### Verified
+
+GitHub windows-2025 runner: 19 probes (blocked: Documents write, home file read, credential-style folder, other project, AppData, environment, HKCU, offline network, memory, CPU, process count, breakaway, detached child after stop and after main exit; controls: own folder write, internet when allowed; fail closed), a Gradle build, and a Paper 1.21.11 server online then offline, all inside the sandbox. Not yet verified on Sean's PC.
