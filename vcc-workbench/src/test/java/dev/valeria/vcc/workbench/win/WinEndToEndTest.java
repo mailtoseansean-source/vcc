@@ -29,14 +29,14 @@ import static org.junit.Assume.assumeTrue;
 public class WinEndToEndTest {
     private static Path ws;
     private static WinSandboxLauncher launcher;
-    private static Path java;
+    private static Path jdk;
 
     @BeforeClass public static void setUp() throws Exception {
         assumeTrue("Windows only", System.getProperty("os.name").toLowerCase().startsWith("windows"));
         ws = Files.createTempDirectory("vcc-e2e").toRealPath().resolve("VCC");
         new Workspace(Files.createDirectories(ws)).init();
         launcher = new WinSandboxLauncher(ws.getParent().resolve("grants.txt"), ws);
-        java = Path.of(System.getProperty("java.home"));
+        jdk = Path.of(System.getProperty("java.home"));
     }
 
     private static Path[] own(String box) throws Exception {
@@ -65,9 +65,9 @@ public class WinEndToEndTest {
         Path[] o = own("vcc.build.plugins.e2e");
         LaunchSpec spec = new LaunchSpec(List.of(project.resolve("gradlew.bat").toString(), "build", "-Dorg.gradle.jvmargs=-Xmx1g",
                 "--console=plain", "--no-daemon", "--no-watch-fs", "-Dorg.gradle.native=false", "--stacktrace"), project,
-                Map.of("JAVA_HOME", java.toString(), "GRADLE_OPTS", "-Xmx256m -Dorg.gradle.native=false", "GRADLE_USER_HOME", gradleHome.toString(),
+                Map.of("JAVA_HOME", jdk.toString(), "GRADLE_OPTS", "-Xmx256m -Dorg.gradle.native=false", "GRADLE_USER_HOME", gradleHome.toString(),
                         "JAVA_TOOL_OPTIONS", "-Xmx1g -Duser.home=" + o[0]),
-                Limits.BUILD, "vcc.build.plugins.e2e", List.of(project, gradleHome, o[0], o[1]), List.of(java), true, o[0], o[1]);
+                Limits.BUILD, "vcc.build.plugins.e2e", List.of(project, gradleHome, o[0], o[1]), List.of(jdk), true, o[0], o[1]);
         try (Proc p = launcher.launch(spec)) {
             String out = new String(p.output().readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(p.waitFor(Duration.ofMinutes(10)));
@@ -103,9 +103,9 @@ public class WinEndToEndTest {
         Path sock = dir.resolve(dev.valeria.vcc.workbench.sandbox.Relay.SOCKET_NAME);
         try {
             Path classes = Path.of(dev.valeria.vcc.workbench.sandbox.Relay.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            Proc relay = launcher.launch(new LaunchSpec(List.of(java.resolve("bin").resolve("java.exe").toString(), "-Xmx64m", "-cp", classes.toString(),
+            Proc relay = launcher.launch(new LaunchSpec(List.of(jdk.resolve("bin").resolve("java.exe").toString(), "-Xmx64m", "-cp", classes.toString(),
                     "dev.valeria.vcc.workbench.sandbox.Relay", sock.toString(), "25590"), dir, Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + o[0]),
-                    new Limits(512, 10, 4), "vcc.server.e2e", List.of(dir, o[0], o[1]), List.of(java, classes), false, o[0], o[1]));
+                    new Limits(512, 10, 4), "vcc.server.e2e", List.of(dir, o[0], o[1]), List.of(jdk, classes), false, o[0], o[1]));
             try (relay) {
                 BufferedReader r = new BufferedReader(new InputStreamReader(relay.output(), StandardCharsets.UTF_8));
                 String line = r.readLine();
@@ -181,9 +181,9 @@ public class WinEndToEndTest {
 
     private static String runServer(Path dir, boolean network, String command) throws Exception {
         Path[] o = own("vcc.server.e2e");
-        List<String> cmd = TestServers.startCommand(java, dir, 1024);
-        LaunchSpec spec = new LaunchSpec(cmd, dir, Map.of("JAVA_HOME", java.toString(), "JAVA_TOOL_OPTIONS", "-Duser.home=" + o[0]),
-                Limits.server(1024), "vcc.server.e2e", List.of(dir, o[0], o[1]), List.of(java), network, o[0], o[1]);
+        List<String> cmd = TestServers.startCommand(jdk, dir, 1024);
+        LaunchSpec spec = new LaunchSpec(cmd, dir, Map.of("JAVA_HOME", jdk.toString(), "JAVA_TOOL_OPTIONS", "-Duser.home=" + o[0]),
+                Limits.server(1024), "vcc.server.e2e", List.of(dir, o[0], o[1]), List.of(jdk), network, o[0], o[1]);
         StringBuilder all = new StringBuilder();
         try (Proc p = launcher.launch(spec)) {
             Writer in = new OutputStreamWriter(p.input(), StandardCharsets.UTF_8);
