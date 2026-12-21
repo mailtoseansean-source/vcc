@@ -191,3 +191,9 @@ Tools: paper_download, server_create, server_accept_eula, server_install, server
 - Only jars already filed under `builds/` can be copied into a server's plugins folder.
 
 Limits, stated plainly: binding to 127.0.0.1 stops other computers from joining, but a plugin running on the test server runs as Sean's account and could still open its own outbound connections. Plugins only come from Sean's own builds folder; outbound blocking needs stage 3 (or a Windows Firewall rule, which is a system change and needs Sean's OK).
+
+### Stage 2 verified on Sean's PC (2026-12-21)
+
+paper-1.21.11-133.jar (52.3 MB, SHA-256 2b1e11c0...5e8db1) downloaded after Allow; test1 created; EULA accepted in the Allow window; examples/vcc-hello built in 20 s, installed, loaded ("VccHello 0.1.0 enabled on 1.21.11"), /vcchello answered, TPS 19.9, no errors or plugin warnings, stopped cleanly with all worlds saved.
+
+Found during the run: on first start Paper's own launcher downloads Mojang's official server jar (mojang_1.21.11.jar), and the server contacts Mojang's login services. This happens outside the Allow window. Both are Mojang's official hosts and online-mode needs them, but it shows the server process reaches the internet; stage 3 must cover it.

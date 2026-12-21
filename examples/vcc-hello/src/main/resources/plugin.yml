@@ -1,0 +1,6 @@
+name: VccHello
+version: '${version}'
+main: dev.valeria.vcchello.VccHello
+description: VCC workbench test plugin
+author: Sean
+api-version: '1.21.11'
