@@ -122,25 +122,49 @@ final class ParentAcl {
 
     /** The flags after "D:" (P, AI, AR), or "". */
     static String daclFlags(String sddl) {
-        Matcher m = DACL.matcher(sddl);
-        return m.find() ? m.group(1) : "";
+        int d = sddl.indexOf("D:");
+        if (d < 0) return "";
+        int i = d + 2;
+        while (i < sddl.length() && Character.isUpperCase(sddl.charAt(i))) i++;
+        return sddl.substring(d + 2, i);
     }
 
-    private static final Pattern DACL = Pattern.compile("D:([A-Z]*)((?:\\([^)]*\\))*)");
+    /**
+     * The DACL's entries, each "(...)" with nested brackets kept whole (conditional entries such as
+     * (XA;;FA;;;WD;(Member_of {SID(BA)})) contain brackets). Unbalanced text is refused rather than guessed at.
+     * span receives where the entries start and end.
+     */
+    private static List<String> aces(String sddl, int[] span) throws WorkbenchException {
+        int d = sddl.indexOf("D:");
+        if (d < 0) throw new WorkbenchException("Unexpected permissions text (no DACL): " + sddl);
+        int i = d + 2 + daclFlags(sddl).length();
+        span[0] = i;
+        List<String> out = new ArrayList<>();
+        while (i < sddl.length() && sddl.charAt(i) == '(') {
+            int depth = 0, j = i;
+            for (; j < sddl.length(); j++) {
+                char c = sddl.charAt(j);
+                if (c == '(') depth++;
+                else if (c == ')' && --depth == 0) break;
+            }
+            if (depth != 0) throw new WorkbenchException("Unexpected permissions text (unbalanced brackets): " + sddl);
+            out.add(sddl.substring(i, j + 1));
+            i = j + 1;
+        }
+        span[1] = i;
+        return out;
+    }
 
     /** The SDDL with our entry added after any explicit deny entries (Windows' canonical order), or unchanged if present. */
     static String withAce(String sddl, String capSid) throws WorkbenchException {
         String ace = ace(capSid);
-        if (sddl.toUpperCase(Locale.ROOT).contains(ace.toUpperCase(Locale.ROOT))) return sddl;
-        Matcher m = DACL.matcher(sddl);
-        if (!m.find()) throw new WorkbenchException("Unexpected permissions text: " + sddl);
-        List<String> aces = new ArrayList<>();
-        Matcher e = Pattern.compile("\\([^)]*\\)").matcher(m.group(2));
-        while (e.find()) aces.add(e.group());
+        int[] span = new int[2];
+        List<String> aces = aces(sddl, span);
+        for (String x : aces) if (x.equalsIgnoreCase(ace)) return sddl;
         int at = 0;
         while (at < aces.size() && aces.get(at).startsWith("(D;") && !aces.get(at).split(";")[1].contains("ID")) at++;
         aces.add(at, ace);
-        return sddl.substring(0, m.start()) + "D:" + m.group(1) + String.join("", aces) + sddl.substring(m.end());
+        return sddl.substring(0, span[0]) + String.join("", aces) + sddl.substring(span[1]);
     }
 
     static String withoutAce(String sddl, String capSid) {

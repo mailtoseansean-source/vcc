@@ -40,4 +40,22 @@ public class ParentAclTest {
     @Test(expected = dev.valeria.vcc.workbench.WorkbenchException.class) public void unexpectedTextIsRefused() throws Exception {
         ParentAcl.withAce("O:BAG:SY", CAP);
     }
+
+    @Test public void conditionalEntriesWithNestedBracketsSurvive() throws Exception {
+        String cond = "(XA;;FA;;;WD;(Member_of {SID(BA)}))";
+        String sddl = "D:AI(D;;FA;;;S-1-5-7)" + cond + "(A;OICIID;FA;;;SY)";
+        String out = ParentAcl.withAce(sddl, "S-1-15-3-1");
+        assertEquals("D:AI(D;;FA;;;S-1-5-7)" + ParentAcl.ace("S-1-15-3-1") + cond + "(A;OICIID;FA;;;SY)", out);
+        assertEquals(sddl, ParentAcl.withoutAce(out, "S-1-15-3-1"));
+    }
+
+    @Test public void autoInheritRequiredFlagIsKept() throws Exception {
+        assertEquals("PAIAR", ParentAcl.daclFlags("D:PAIAR(A;;FA;;;SY)"));
+        assertTrue(ParentAcl.withAce("D:PAIAR(A;;FA;;;SY)S:(ML;;NW;;;LW)", "S-1-15-3-1").startsWith("D:PAIAR"));
+        assertTrue(ParentAcl.withAce("D:PAIAR(A;;FA;;;SY)S:(ML;;NW;;;LW)", "S-1-15-3-1").endsWith("S:(ML;;NW;;;LW)"));
+    }
+
+    @Test(expected = dev.valeria.vcc.workbench.WorkbenchException.class) public void unbalancedBracketsAreRefused() throws Exception {
+        ParentAcl.withAce("D:(A;;FA;;;SY", "S-1-15-3-1");
+    }
 }

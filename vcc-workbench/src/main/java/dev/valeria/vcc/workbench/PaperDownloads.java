@@ -90,7 +90,7 @@ public final class PaperDownloads {
     public static Path download(HttpClient http, Build b, Path downloadsDir) throws IOException, InterruptedException, WorkbenchException {
         Files.createDirectories(downloadsDir);
         Path target = downloadsDir.resolve(b.fileName());
-        if (Files.exists(target) && BuildFingerprint.sha256(Files.readAllBytes(target)).equals(b.sha256())) return target;
+        if (Files.exists(target) && BuildFingerprint.sha256(target).equals(b.sha256())) return target;
         Path part = downloadsDir.resolve(b.fileName() + ".part");
         HttpResponse<InputStream> r = http.send(HttpRequest.newBuilder(b.url()).header("User-Agent", USER_AGENT)
                 .timeout(Duration.ofMinutes(10)).GET().build(), HttpResponse.BodyHandlers.ofInputStream());

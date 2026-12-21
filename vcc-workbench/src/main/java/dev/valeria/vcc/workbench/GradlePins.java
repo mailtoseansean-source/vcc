@@ -93,7 +93,7 @@ public final class GradlePins {
                             for (Path item : items.toList()) {
                                 String n = item.getFileName().toString();
                                 if (n.endsWith(".zip") && Files.isRegularFile(item, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                                    if (BuildFingerprint.sha256(Files.readAllBytes(item)).equals(sha)) {
+                                    if (BuildFingerprint.sha256(item).equals(sha)) {
                                         verified++;
                                     } else {
                                         Files.delete(item);

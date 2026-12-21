@@ -45,7 +45,7 @@ public final class BuildFingerprint {
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
                 if (!a.isRegularFile()) return FileVisitResult.CONTINUE;
                 String rel = rel(project, file);
-                if (isBuildFile(rel) || insideBuildLogicSource(project, file, included)) out.put(rel, sha256(Files.readAllBytes(file)));
+                if (isBuildFile(rel) || insideBuildLogicSource(project, file, included)) out.put(rel, sha256(file));
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -60,7 +60,7 @@ public final class BuildFingerprint {
             for (Path f : s.toList()) {
                 String n = lower(f.getFileName().toString());
                 if (Files.isRegularFile(f) && (n.equals("gradle.properties") || n.equals("init.gradle") || n.equals("init.gradle.kts"))) {
-                    out.put("<gradle-home>/" + f.getFileName(), sha256(Files.readAllBytes(f)));
+                    out.put("<gradle-home>/" + f.getFileName(), sha256(f));
                 }
             }
         }
@@ -68,7 +68,7 @@ public final class BuildFingerprint {
         if (Files.isDirectory(init)) {
             try (var s = Files.walk(init)) {
                 for (Path f : s.filter(Files::isRegularFile).toList()) {
-                    out.put("<gradle-home>/" + rel(home, f), sha256(Files.readAllBytes(f)));
+                    out.put("<gradle-home>/" + rel(home, f), sha256(f));
                 }
             }
         }
@@ -106,8 +106,8 @@ public final class BuildFingerprint {
             for (Path f : s.filter(Files::isRegularFile).toList()) {
                 String n = lower(f.getFileName().toString());
                 if (!n.equals("settings.gradle") && !n.equals("settings.gradle.kts")) continue;
-                if (Files.size(f) > 1_000_000) continue;
-                java.util.regex.Matcher m = INCLUDE_BUILD.matcher(Files.readString(f));
+                if (Files.isSymbolicLink(f) || Files.size(f) > 1_000_000) continue;
+                java.util.regex.Matcher m = INCLUDE_BUILD.matcher(new String(readCapped(f, 1_000_000), java.nio.charset.StandardCharsets.UTF_8));
                 while (m.find()) {
                     Path d = f.getParent().resolve(m.group(1)).normalize();
                     if (d.startsWith(project)) out.add(d.toAbsolutePath().normalize());
@@ -150,6 +150,35 @@ public final class BuildFingerprint {
         for (var e : after.entrySet()) if (!e.getValue().equals(before.get(e.getKey()))) out.add(e.getKey());
         for (String k : before.keySet()) if (!after.containsKey(k)) out.add(k);
         return out;
+    }
+
+    private static byte[] readCapped(Path f, int max) throws IOException {
+        try (java.io.InputStream in = Files.newInputStream(f, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return in.readNBytes(max);
+        }
+    }
+
+    /** Most bytes hashed from one file (1 GB); a bigger file is refused rather than read without end. */
+    static final long MAX_HASH_BYTES = 1L << 30;
+
+    /**
+     * SHA-256 of a file, streamed (no file is held in memory), opened without following a link, and capped.
+     * These files are in folders the sandboxed build can change, so they are untrusted.
+     */
+    public static String sha256(Path file) throws IOException {
+        try (java.io.InputStream in = Files.newInputStream(file, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            for (int n; (n = in.read(buf)) > 0; ) {
+                total += n;
+                if (total > MAX_HASH_BYTES) throw new IOException(file + " is over 1 GB, so it isn't hashed or approved.");
+                md.update(buf, 0, n);
+            }
+            return HexFormat.of().formatHex(md.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public static String sha256(byte[] data) {

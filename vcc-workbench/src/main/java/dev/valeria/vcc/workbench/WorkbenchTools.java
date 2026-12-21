@@ -685,7 +685,7 @@ public final class WorkbenchTools {
     private static String helperHash() {
         try {
             Path jar = Path.of(WorkbenchTools.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            return Files.isRegularFile(jar) ? BuildFingerprint.sha256(Files.readAllBytes(jar)) : "dev";
+            return Files.isRegularFile(jar) ? BuildFingerprint.sha256(jar) : "dev";
         } catch (Exception e) {
             return "unknown";
         }
