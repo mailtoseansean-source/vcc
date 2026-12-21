@@ -36,5 +36,8 @@ public class SafeFilesTest {
     @Test public void cleanRemovesEscapesAndControls() {
         assertEquals("red text\nnext\tline", SafeFiles.clean("\u001b[31mred\u001b[0m text\r\nnext\tline\u0007"));
         assertEquals("abc", SafeFiles.clean("a\u202eb\u0000c"));
+        assertEquals("ab", SafeFiles.clean("a\u200b\u2028\u202a\u200eb"));
+        assertEquals("ok", SafeFiles.clean("o\udb40\udc41k")); // a Unicode tag character
+        assertEquals("ok\ud83d\ude00", SafeFiles.clean("ok\ud83d\ude00")); // ordinary emoji stays
     }
 }

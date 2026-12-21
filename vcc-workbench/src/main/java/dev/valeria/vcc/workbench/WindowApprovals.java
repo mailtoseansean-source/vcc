@@ -38,7 +38,7 @@ public final class WindowApprovals implements Approvals {
             jar = System.getProperty("java.class.path");
         }
         String cp = jar;
-        return q -> List.of(javaw.toString(), "-cp", cp, ApprovalWindow.class.getName(), q.toString());
+        return q -> List.of(javaw.toString(), "--enable-native-access=ALL-UNNAMED", "-cp", cp, ApprovalWindow.class.getName(), q.toString());
     }
 
     @Override public synchronized boolean ask(String title, String body) {

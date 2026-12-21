@@ -61,6 +61,22 @@ public final class ApprovalWindow {
         SwingUtilities.invokeAndWait(() -> show(title, body));
     }
 
+    private static boolean clickGuard() {
+        try {
+            return (boolean) Class.forName("dev.valeria.vcc.workbench.win.PhysicalClickGuard").getMethod("install").invoke(null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean physical() {
+        try {
+            return (boolean) Class.forName("dev.valeria.vcc.workbench.win.PhysicalClickGuard").getMethod("lastClickWasPhysical").invoke(null);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static void show(String title, String body) {
         JFrame frame = new JFrame("VCC workbench: " + title);
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
@@ -90,7 +106,19 @@ public final class ApprovalWindow {
         deny.setPreferredSize(new Dimension(110, 34));
         allow.setPreferredSize(new Dimension(110, 34));
         deny.addActionListener(e -> System.exit(1));
-        allow.addActionListener(e -> System.exit(ALLOW_EXIT_CODE));
+        // Allow takes only a real mouse click: never the keyboard, and never a click that Windows marks as made by
+        // software (automation, remote control, Claude's own computer-use tools). If that can't be checked, Allow is off.
+        allow.setFocusable(false);
+        boolean guard = clickGuard();
+        allow.setEnabled(guard);
+        if (!guard) allow.setToolTipText("Allow is off: this PC can't tell a real click from an automated one here.");
+        allow.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseReleased(java.awt.event.MouseEvent e) {
+                if (!allow.isEnabled() || !allow.contains(e.getPoint()) || e.getButton() != java.awt.event.MouseEvent.BUTTON1) return;
+                if (physical()) System.exit(ALLOW_EXIT_CODE);
+                countdown.setText("That click came from software, not your mouse. Allow needs your real click.");
+            }
+        });
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 12));
         buttons.add(deny);
         buttons.add(allow);

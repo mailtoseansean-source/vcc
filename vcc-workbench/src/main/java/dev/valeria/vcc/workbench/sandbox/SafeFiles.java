@@ -65,9 +65,23 @@ public final class SafeFiles {
                 i = j;
                 continue;
             }
-            if (c == '\n' || c == '\t' || (c >= ' ' && c != 0x7f && !(c >= 0x80 && c < 0xa0) && c != '\u202e' && c != '\u202d' && c != '\u2066' && c != '\u2067' && c != '\u2068' && c != '\u2069')) {
+            if (c == '\n' || c == '\t') {
                 b.append(c);
+                continue;
             }
+            if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                int cp = Character.toCodePoint(c, s.charAt(i + 1));
+                i++;
+                int t = Character.getType(cp);
+                if (t != Character.FORMAT && t != Character.PRIVATE_USE && t != Character.CONTROL && t != Character.UNASSIGNED) b.appendCodePoint(cp);
+                continue;
+            }
+            int t = Character.getType(c);
+            // Drop controls, format characters (zero-width, bidi, tag characters), private use, lone surrogates,
+            // and the Unicode line/paragraph separators: they can hide or reorder text.
+            if (t == Character.CONTROL || t == Character.FORMAT || t == Character.PRIVATE_USE || t == Character.SURROGATE
+                    || t == Character.LINE_SEPARATOR || t == Character.PARAGRAPH_SEPARATOR) continue;
+            b.append(c);
         }
         return b.toString();
     }
