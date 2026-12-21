@@ -71,6 +71,9 @@ final class SelfTest {
         memoryCheck();
         cpuCheck();
         processCheck();
+        check("blocked: reading the clipboard", "PROBE clipboard DENIED", false, limits(), List.of(), "clipboard");
+        check("blocked: capturing the screen", "PROBE screen DENIED", false, limits(), List.of(), "screen");
+        check("blocked: seeing your other windows", "PROBE windows SEEN 0", false, limits(), List.of(), "windows");
         check("blocked: starting a process outside the job", "PROBE breakaway DENIED error 5", false, limits(), List.of(), "breakaway");
         detachedCheck();
         try {

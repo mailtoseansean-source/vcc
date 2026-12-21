@@ -37,6 +37,13 @@ public final class WinSandboxLauncher implements Launcher {
     private final String parentListCapability;
     private final Path workspace;
     private final DriveMap drives = new DriveMap();
+    /**
+     * Sandboxed processes run on their own desktop, never the one Sean sees, so they can't capture his screen or
+     * see his windows. Only SYSTEM, administrators, the interactive user and AppContainers may use it; it is
+     * labelled low integrity so AppContainer processes can draw on it. The handle stays open for the helper's life.
+     */
+    static final String DESKTOP = "vcc-sandbox";
+    private MemorySegment desktop;
     /** Tests only: extra capability SIDs to add (for example to try loopback rules). */
     List<String> extraCapabilities = List.of();
     private String parentListSid;
@@ -100,6 +107,27 @@ public final class WinSandboxLauncher implements Launcher {
             throw e;
         } catch (Throwable t) {
             throw new WorkbenchException("The sandbox couldn't be set up, so nothing was started: " + t);
+        }
+    }
+
+    private synchronized void ensureDesktop() throws Throwable {
+        if (desktop != null) return;
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment psd = a.allocate(ADDRESS);
+            check(st, "ConvertStringSecurityDescriptorToSecurityDescriptorW", (int) ConvertStringSecurityDescriptorToSecurityDescriptorW.invoke(st,
+                    wstr(a, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)(A;;GA;;;AC)S:(ML;;NW;;;LW)"), 1, psd, MemorySegment.NULL));
+            MemorySegment sd = psd.get(ADDRESS, 0);
+            try {
+                MemorySegment sa = a.allocate(SECURITY_ATTRIBUTES_SIZE, 8);
+                sa.set(JAVA_INT, 0, (int) SECURITY_ATTRIBUTES_SIZE);
+                sa.set(ADDRESS, 8, sd);
+                MemorySegment h = (MemorySegment) CreateDesktopW.invoke(st, wstr(a, DESKTOP), MemorySegment.NULL, MemorySegment.NULL, 0, 0x10000000, sa);
+                if (isNull(h)) throw fail("CreateDesktopW", lastError(st));
+                desktop = h;
+            } finally {
+                MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
+            }
         }
     }
 
@@ -207,6 +235,8 @@ public final class WinSandboxLauncher implements Launcher {
                 MemorySegment si = a.allocate(STARTUPINFOEXW_SIZE, 8);
                 si.set(JAVA_INT, 0, (int) STARTUPINFOEXW_SIZE);
                 si.set(JAVA_INT, SI_FLAGS, STARTF_USESTDHANDLES);
+                ensureDesktop();
+                si.set(ADDRESS, 16, wstr(a, "WinSta0\\" + DESKTOP)); // lpDesktop
                 si.set(ADDRESS, SI_STDIN, inRead);
                 si.set(ADDRESS, SI_STDOUT, outWrite);
                 si.set(ADDRESS, SI_STDERR, outWrite);
@@ -247,7 +277,7 @@ public final class WinSandboxLauncher implements Launcher {
                 String enforced = "AppContainer " + spec.sandboxName() + " (files: only its granted folders, plus listing names in their parent folders; network: "
                         + (spec.network() ? "outbound internet" : "none") + "; registry: its own) + Job Object (memory "
                         + spec.limits().memoryMb() + " MB hard, CPU " + spec.limits().cpuPercent() + "% hard cap, max "
-                        + spec.limits().maxProcesses() + " processes, no breakaway, kill on close)";
+                        + spec.limits().maxProcesses() + " processes, no breakaway, kill on close) on its own desktop";
                 WinProc proc = new WinProc(job, process, outRead, inWrite, pid, enforced);
                 proc.watchMainExit();
                 started = true; // from here the WinProc owns the job, the process and the pipes

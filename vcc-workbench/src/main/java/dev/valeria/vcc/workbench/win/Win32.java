@@ -29,6 +29,7 @@ final class Win32 {
     private static final SymbolLookup ADVAPI32 = SymbolLookup.libraryLookup("advapi32", LIBS);
     private static final SymbolLookup USERENV = SymbolLookup.libraryLookup("userenv", LIBS);
     private static final SymbolLookup KERNELBASE = SymbolLookup.libraryLookup("kernelbase", LIBS);
+    private static final SymbolLookup USER32 = SymbolLookup.libraryLookup("user32", LIBS);
 
     static final StructLayout CAPTURE = Linker.Option.captureStateLayout();
     private static final VarHandle LAST_ERROR = CAPTURE.varHandle(MemoryLayout.PathElement.groupElement("GetLastError"));
@@ -113,6 +114,10 @@ final class Win32 {
     static final MethodHandle ReadFile = k32("ReadFile", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle WriteFile = k32("WriteFile", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle LocalFree = k32("LocalFree", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    static final MethodHandle CreateDesktopW = LINKER.downcallHandle(USER32.find("CreateDesktopW").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS), Linker.Option.captureCallState("GetLastError"));
+    static final MethodHandle ConvertStringSecurityDescriptorToSecurityDescriptorW = adv("ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle DefineDosDeviceW = k32("DefineDosDeviceW", FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle QueryDosDeviceW = k32("QueryDosDeviceW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
     static final MethodHandle OpenProcessToken = adv("OpenProcessToken", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));

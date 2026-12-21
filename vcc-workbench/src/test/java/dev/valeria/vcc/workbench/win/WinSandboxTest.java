@@ -301,7 +301,8 @@ public class WinSandboxTest {
             outside.waitFor();
             String inside = run(what).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?");
             System.out.println("DESKTOP " + what + ": outside the sandbox -> " + control + " | inside -> " + inside);
-            if (what.equals("clipboard")) assertTrue(inside, inside.contains("DENIED"));
+            if (what.equals("clipboard") || what.equals("screen")) assertTrue(what + ": " + inside, inside.contains("DENIED"));
+            if (what.equals("windows")) assertTrue(inside, inside.contains("SEEN 0"));
         }
     }
 
