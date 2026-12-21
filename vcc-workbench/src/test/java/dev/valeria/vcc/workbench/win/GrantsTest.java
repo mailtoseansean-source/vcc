@@ -39,7 +39,8 @@ public class GrantsTest {
     }
 
     @Test public void otherSidsAndThePathLineDontMatch() {
-        Path weird = Path.of("C:\\" + SID + ":(RX)");
+        // A folder whose name contains the SID text: the path at the start of the first line must not match.
+        Path weird = Path.of("C:\\" + SID);
         String o = weird + " BUILTIN\\Users:(RX)\n";
         assertFalse(Grants.hasAllow(o, weird, SID, Grants.READ_ONLY));
         assertFalse(Grants.hasAllow(out("S-1-15-2-111-2222:(OI)(CI)(RX)"), F, SID, Grants.READ_ONLY));

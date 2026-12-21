@@ -79,7 +79,9 @@ final class Grants {
         for (Path p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) {
             String acl = acl(p);
             if (acl != null && (hasAllow(acl, p, capSid, PARENT_LIST) || everyAppContainer(acl, p, Set.of("RX", "R", "M", "F")))) continue;
-            if (run(grantCommand(systemRoot, capSid, p, PARENT_LIST)).code == 0) continue;
+            Result r = run(grantCommand(systemRoot, capSid, p, PARENT_LIST));
+            if (r.code == 0) continue;
+            System.err.println("[vcc-workbench] icacls couldn't grant parent listing on " + p + " (exit " + r.code + "): " + r.out.strip());
             missing.add(p);
         }
         if (!missing.isEmpty()) {
