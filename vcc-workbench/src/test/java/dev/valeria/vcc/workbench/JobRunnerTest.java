@@ -231,4 +231,27 @@ public class JobRunnerTest {
                 .findFirst().map(f -> { try { return Files.readString(f); } catch (Exception e) { return ""; } }).orElse("");
         assertTrue(day, day.contains("\"state\":\"CANCELLED\""));
     }
+
+    /** Build outputs are copied while the sandbox still counts as busy, so no newer build can change them meanwhile. */
+    @Test public void theSandboxStaysReservedUntilOutputsAreCollected() throws Exception {
+        Path root = tmp.getRoot().toPath();
+        Path dir = tmp.newFolder("collect").toPath();
+        java.util.concurrent.atomic.AtomicBoolean collected = new java.util.concurrent.atomic.AtomicBoolean();
+        try (JobRunner r = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()));
+             JobRunner.Hold hold = new JobRunner.Hold()) {
+            Job j = r.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "true"), dir, Map.of(),
+                    new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8), "vcc.collect", List.of(dir), List.of(), false), Duration.ofSeconds(60), job -> {
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException ignored) {
+                    // test ending
+                }
+                collected.set(true);
+            });
+            j.waitFor(Duration.ofSeconds(20));
+            assertFalse(collected.get());
+            r.reserve("vcc.collect", hold);
+            assertTrue(collected.get());
+        }
+    }
 }

@@ -1,8 +1,8 @@
-# VCC workbench: security audit (stage 3, 0.3.0 candidate)
+# VCC workbench: security audit (stage 3; 0.3.0 was held back by the fourth review, 0.3.1 is the candidate)
 
 Scope: the unsandboxed helper (`vcc-workbench.jar`, Java 25, Sean's account) as the boundary between Claude, the sandboxed jobs and Sean's PC. Passing tests mean the tested protections were enforced in those tests, on that machine. They don't prove complete security. Nothing here counts as verified on Sean's PC until `sandbox_selftest` passes there.
 
-Revised after the second (H1, H2, M1-M9, L1-L10) and third independent reviews. Where this document earlier claimed more than the code did, the claim is corrected below and the change is noted.
+Revised after the second (H1, H2, M1-M9, L1-L10) third and fourth independent reviews. The fixes made after the fourth review have been tested but not independently reviewed. Where this document earlier claimed more than the code did, the claim is corrected below and the change is noted.
 
 ## Enforcement vs permission checks
 
@@ -44,15 +44,19 @@ Builds run with `--offline` unless Sean allows internet for that run. Each build
 Residual risks:
 - A bug in the helper's handling of untrusted files or output would run with Sean's rights. Mitigation: small surface, size caps, no parsing beyond line splitting, properties and two YAML flags.
 - Claude (the MCP client) is trusted to call tools. The Allow windows are the human check for anything that runs code or touches the network. Claude never clicks them, and the window refuses clicks Windows marks as injected.
+- An approved build can leave things for the next build of the same project: its Gradle home caches (including compiled build scripts) and its build folder aren't re-checked, only the scripts, the pinned Gradle zip and downloaded dependencies are. It stays inside that project's sandbox.
 - Build scripts, source code and tests all run as code Sean is allowing; the Allow window says so.
 
 ## Filesystem races (links, junctions, hard links)
 
 - From inside the sandbox (probes on the CI runner): making a junction to the home folder is refused, or if made, reading through it is denied; hard links to Sean's files are refused; symlinks need a privilege the sandbox lacks.
-- From the helper: reads and writes of single files in sandbox-writable folders check each folder on the path and open the file NOFOLLOW_LINKS. Folder walks (disk count, build fingerprint, Gradle cleanup) never enter a link or junction; cleanup deletes the link itself.
+- From the helper: reads and writes of single files in sandbox-writable folders check each folder on the path and open the file NOFOLLOW_LINKS. Folder walks (disk count, Gradle cleanup) never enter a link or junction; cleanup deletes the link itself. The build fingerprint refuses the build if a link or junction could hide build code.
 - Folder grants check that the folder, and every folder above it inside VCC, is real, then run icacls, which would follow a junction swapped in after that check.
 - Parent-folder entries (ParentAcl) use one handle for read, change, check and undo, refuse junctions, and ask Windows for the handle's real path, so a swapped folder higher up is caught.
-- Remaining gap: for single files and icacls grants, a folder in the middle of the path could be swapped for a junction between check and use. Windows lets a sandbox make a junction only to a place that same sandbox can already write, which limits the reach; that is a Windows rule, not a check in this code. Only one job runs per sandbox, and checks before a launch happen while none runs.
+- The path checks above are check-then-use, so on their own they could be raced by code that can write in that folder. The defence is that no such code runs: the helper reads, writes, grants or cleans a project's or server's folders only while that sandbox is reserved and has no process. Builds hold it from before the first check until the launch, and outputs are copied before it is released. `server_install`, the EULA step and `server_start` need a stopped server. The join relay, which does start beside a running server, creates and grants nothing.
+- What still touches a folder while sandboxed code runs: the disk counter (reads names and sizes only; the worst case is a wrong count that stops the job) and the relay's socket file (the helper connects to it and copies bytes).
+- Not covered: a program running as Sean outside the sandbox can swap folders at any time. Opening every path part by handle would add a second layer; it isn't built.
+- Windows itself also checks junctions made by sandboxed processes (the target must be writable for the sandbox). That was found by reverse engineering, has been bypassed in the past, and Microsoft doesn't document it as a guarantee, so nothing here relies on it.
 - Not covered: Windows redirection guard (L5) isn't turned on; the checks above don't depend on it.
 
 ## What persists on the PC, and how to remove it
@@ -62,7 +66,7 @@ Residual risks:
 | AppContainer profiles (vcc.build.*, vcc.server.*, vcc.selftest, vcc.probe.*) | HKCU\Software\Classes\Local Settings\...\AppContainer\Mappings, %LOCALAPPDATA%\Packages\<name> | Deleted by the helper when a sandbox's last job ends and at every helper start (for leftovers after a crash). The storage folder counts toward the job's disk limit while it runs |
 | Folder grants (a sandbox's SID on its own folders) | ACLs inside VCC, plus read-only grants on the JDK folder | Every entry the helper adds is recorded first in `~/.vcc/workbench/granted.tsv`; `--revoke-sandbox-grants` removes them all. icacls may leave explicit copies of the SYSTEM/Administrators/owner entries on granted folders; no sandbox entry remains (tested) |
 | Parent-list entries | Inside VCC: one entry per sandbox SID (a sandbox can list names in the folders above its own, such as VCC\plugins, so it can see which projects exist; it can't list or read inside another project). Outside VCC: the shared capability "vccworkbenchparentlist" on C:\Users\mailt, C:\Users, C:\ | Inside: `--revoke-sandbox-grants`. Outside: `--parent-list revoke` (C:\ and C:\Users need an admin terminal). A backup of the previous permissions is written as a new file for every change |
-| One-time admin step | C:\ and C:\Users | Runs only from a copy of the helper under Program Files whose SHA-256 matches `--expect-sha256`; prints the jar SHA-256; the Java running it must also be under Program Files, and it refuses if Java option variables or agents are set (an agent loaded before the check could still defeat it, so use a fresh admin terminal). `--revoke-sandbox-grants` refuses to run as administrator; backups kept next to that admin-only copy. `plan` changes nothing and shows before/after |
+| One-time admin step | C:\, C:\Users and the home folder (the helper never changes these by itself) | Runs only from a copy of the helper under Program Files whose SHA-256 matches `--expect-sha256`; prints the jar SHA-256; the Java running it must also be under Program Files, and it refuses if Java option variables or agents are set (an agent loaded before the check could still defeat it, so use a fresh admin terminal). `--revoke-sandbox-grants` refuses to run as administrator. The jar's check of itself can't prove a swapped jar wrong, so Sean checks the copy with certutil first; backups kept next to that admin-only copy. `plan` changes nothing and shows before/after |
 | Private desktop "vcc-sandbox-<random>" | memory only | Gone when the helper exits |
 | Job objects | memory only | Gone when the helper exits; everything in them is killed |
 | Logs | VCC\logs | Bounded: job logs ≤ 300 files / 1 GB; daily logs 50 MB each, 30 days |

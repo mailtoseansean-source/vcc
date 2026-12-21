@@ -271,9 +271,23 @@ public final class WorkbenchTools {
         for (String f : flags) {
             if (!FLAGS.contains(f)) return refuse("gradle_run", a, "The flag \"" + f + "\" isn't allowed. Allowed: " + new TreeSet<>(FLAGS));
         }
-        Path project;
+        final Path project;
         try {
             project = ws.projectDir(name);
+            // The real folder decides the sandbox, not how the name was typed: on Windows "Hello" and "hello" are one folder.
+            name = project.getFileName().toString();
+            if (!project.getParent().getParent().equals(ws.root())) {
+                throw new WorkbenchException("\"" + str(a, "project") + "\" leads to " + project + ", which isn't a project folder directly in plugins, mods or source.");
+            }
+        } catch (WorkbenchException e) {
+            return refuse("gradle_run", a, e.getMessage());
+        }
+        String box;
+        try {
+            box = "vcc.build." + sandboxPart(project.getParent().getFileName().toString()) + "." + sandboxPart(name);
+            // From here until the build has started, nothing else runs in this sandbox: what is hashed, shown and
+            // allowed below is what starts.
+            runner.reserve(box, hold);
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
@@ -300,21 +314,19 @@ public final class WorkbenchTools {
             return refuse("gradle_run", a, "No Java 21 found (looked in " + JavaLocator.DEFAULT_SEARCH
                     + "), so the build is refused instead of using another Java.");
         }
+        String folder = name;
         String rel = ws.root().relativize(project).toString().replace('\\', '/');
         boolean internet = a.has("internet") && a.get("internet").isJsonPrimitive() && a.get("internet").getAsBoolean();
-        String box;
-        try {
-            box = "vcc.build." + sandboxPart(project.getParent().getFileName().toString()) + "." + sandboxPart(name);
-            // From here until the build has started, nothing else runs in this sandbox: what is hashed, shown and
-            // allowed below is what starts.
-            runner.reserve(box, hold);
-        } catch (WorkbenchException e) {
-            return refuse("gradle_run", a, e.getMessage());
-        }
         // Each project has its own Gradle home, so one build can't tamper with another build's cached jars or Gradle itself.
         Path gradleHome = ws.root().resolve(".gradle-home").resolve(box);
-        Files.createDirectories(gradleHome);
-        Map<String, String> files = fingerprint(project, gradleHome);
+        Map<String, String> files;
+        try {
+            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), gradleHome);
+            Files.createDirectories(gradleHome);
+            files = fingerprint(project, gradleHome);
+        } catch (WorkbenchException | IOException e) {
+            return refuse("gradle_run", a, "Can't check the build scripts: " + e.getMessage());
+        }
         // The approval is bound to the exact scripts AND the exact request: tasks, flags, network, sandbox and what
         // it may write, and this helper's version. Changing any of them asks again.
         files.putAll(request(tasks, flags, internet, box, rel, ws.root().relativize(gradleHome).toString().replace('\\', '/')));
@@ -343,12 +355,8 @@ public final class WorkbenchTools {
             d.addProperty("allowed", ok);
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean denied the build scripts of " + rel + " (or didn't answer in 2 minutes).");
-            Map<String, String> again = fingerprint(project, gradleHome);
-            again.putAll(request(tasks, flags, internet, box, rel, ws.root().relativize(gradleHome).toString().replace('\\', '/')));
-            if (pin) again.put("@pin", files.get("@pin"));
-            if (!hash.equals(BuildFingerprint.hash(again))) {
-                return refuse("gradle_run", a, "The build scripts of " + rel + " changed while the Allow window was open, so the build is refused. Run it again to see the new version.");
-            }
+            String edited = changedSince(files, project, gradleHome);
+            if (edited != null) return refuse("gradle_run", a, edited);
             approvals.approve(key, hash, files);
             internetAllowed = internet; // the window above named the internet access
         }
@@ -362,6 +370,9 @@ public final class WorkbenchTools {
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean didn't allow internet for this build. Run it offline instead.");
         }
+        // The internet question can stay open for 2 minutes: check again after the last question.
+        String changed = changedSince(files, project, gradleHome);
+        if (changed != null) return refuse("gradle_run", a, changed);
         if (pin) {
             try {
                 GradlePins.pinWrapper(ws.root(), project, pinnedSha);
@@ -376,6 +387,10 @@ public final class WorkbenchTools {
             return refuse("gradle_run", a, e.getMessage());
         }
         if (!distNote.isEmpty()) log.event("gradle_dist", obj("note", distNote));
+        if (!pin) { // pinning just rewrote the wrapper settings itself; that run checked them right before
+            changed = changedSince(files, project, gradleHome);
+            if (changed != null) return refuse("gradle_run", a, changed);
+        }
         List<String> cmd = new ArrayList<>();
         cmd.add(project.resolve(Workspace.wrapperName()).toString());
         cmd.addAll(tasks);
@@ -402,12 +417,12 @@ public final class WorkbenchTools {
                     // but the job's hard memory limit still holds. user.home points into the sandbox.
                     "JAVA_TOOL_OPTIONS", JVM_CAP + " -Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
                     dev.valeria.vcc.workbench.sandbox.Limits.BUILD, box, List.of(project, gradleHome, own[0], own[1]),
-                    List.of(java.get()), internet, own[0], own[1]), BUILD_LIMIT);
+                    List.of(java.get()), internet, own[0], own[1]), BUILD_LIMIT, ended -> organize(ended, new Build(project, folder)));
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
         hold.close(); // the running job itself keeps others out now
-        builds.put(job.id(), new Build(project, name));
+        builds.put(job.id(), new Build(project, folder));
         job.waitFor(firstWait);
         return report(job);
     }
@@ -488,19 +503,44 @@ public final class WorkbenchTools {
         d.addProperty("allowed", ok);
         log.event("approval", d);
         if (!ok) return refuse("server_accept_eula", a, "Sean didn't accept the EULA, so the server can't start.");
-        try {
+        try (JobRunner.Hold hold = new JobRunner.Hold()) {
+            reserveStopped(serverName(a), dir, hold);
             dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), dir.resolve("eula.txt"));
+            TestServers.acceptEula(dir);
         } catch (WorkbenchException e) {
             return refuse("server_accept_eula", a, e.getMessage());
         }
-        TestServers.acceptEula(dir);
         return ToolResult.text("EULA accepted for " + str(a, "name") + ". Next: server_start.");
     }
 
-    private ToolResult serverInstall(JsonObject a) throws Exception {
+    /** The server's real folder name, so "Test1" and "test1" (one folder on Windows) are one server everywhere. */
+    private String serverName(JsonObject a) {
         try {
-            Path dir = TestServers.dir(ws, str(a, "name"));
-            if (!Files.isDirectory(dir)) throw new WorkbenchException("No test server called \"" + str(a, "name") + "\".");
+            return TestServers.dir(ws, str(a, "name")).getFileName().toString();
+        } catch (WorkbenchException e) {
+            return str(a, "name"); // refused with the reason where the folder is used
+        }
+    }
+
+    private static String serverBox(Path dir) throws WorkbenchException {
+        return "vcc.server." + sandboxPart(dir.getFileName().toString());
+    }
+
+    /** Holds the server's sandbox so no plugin code runs while the helper changes files in its folder. */
+    private void reserveStopped(String name, Path dir, JobRunner.Hold hold) throws WorkbenchException, InterruptedException {
+        Job job = servers.get(name);
+        if (job != null && job.state() == Job.State.RUNNING) {
+            throw new WorkbenchException("Test server \"" + name + "\" is running. Stop it with server_stop first; files are only changed while no plugin code runs.");
+        }
+        runner.reserve(serverBox(dir), hold);
+    }
+
+    private ToolResult serverInstall(JsonObject a) throws Exception {
+        try (JobRunner.Hold hold = new JobRunner.Hold()) {
+            String name = serverName(a);
+            Path dir = TestServers.dir(ws, name);
+            if (!Files.isDirectory(dir)) throw new WorkbenchException("No test server called \"" + name + "\".");
+            reserveStopped(name, dir, hold);
             String rel = str(a, "build");
             if (!rel.endsWith(".jar")) throw new WorkbenchException("Give a .jar under builds/.");
             Path jar = ws.resolve("builds/" + rel);
@@ -510,9 +550,7 @@ public final class WorkbenchTools {
             dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), target);
             Files.createDirectories(target.getParent());
             dev.valeria.vcc.workbench.sandbox.SafeFiles.copy(jar, ws.root(), target);
-            String note = servers.containsKey(str(a, "name")) && servers.get(str(a, "name")).state() == Job.State.RUNNING
-                    ? " Restart the server (server_stop, server_start) to load it." : "";
-            return ToolResult.text("Copied to " + target + "." + note);
+            return ToolResult.text("Copied to " + target + ".");
         } catch (WorkbenchException e) {
             return refuse("server_install", a, e.getMessage());
         }
@@ -526,7 +564,7 @@ public final class WorkbenchTools {
 
     private ToolResult serverStart(JsonObject a, JobRunner.Hold hold) throws Exception {
         if (stop.isOn()) return refuse("server_start", a, StopSwitch.MESSAGE);
-        String name = str(a, "name");
+        String name = serverName(a);
         int mem = a.has("memory_mb") ? a.get("memory_mb").getAsInt() : SERVER_MEMORY_DEFAULT;
         if (mem < 1024 || mem > SERVER_MEMORY_MAX) return refuse("server_start", a, "memory_mb must be 1024 to " + SERVER_MEMORY_MAX + ".");
         for (Map.Entry<String, Job> e : servers.entrySet()) {
@@ -542,14 +580,13 @@ public final class WorkbenchTools {
         String box;
         try {
             dir = TestServers.dir(ws, name);
+            box = serverBox(dir);
+            stopRelay(name); // left from a server that crashed a moment ago; it would keep the sandbox busy
+            runner.reserve(box, hold);
             TestServers.requireReady(dir);
             if (!internet && !TestServers.hasMojangJar(dir)) {
                 return refuse("server_start", a, "This server hasn't downloaded Mojang's server file yet, and an offline server can't. Start it once with internet: true (Sean allows it for that session).");
             }
-            cmd = TestServers.startCommand(java.get(), dir, mem);
-            box = "vcc.server." + sandboxPart(name);
-            stopRelay(name); // left from a server that crashed a moment ago; it would keep the sandbox busy
-            runner.reserve(box, hold);
         } catch (WorkbenchException e) {
             return refuse("server_start", a, e.getMessage());
         }
@@ -564,14 +601,17 @@ public final class WorkbenchTools {
         }
         try {
             dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), dir.resolve("server.properties"));
+            TestServers.requireReady(dir); // again after the question above
+            cmd = TestServers.startCommand(java.get(), dir, mem);
         } catch (WorkbenchException e) {
             return refuse("server_start", a, e.getMessage());
         }
         TestServers.setOnlineMode(dir, internet);
         if (relayJar != null) TestServers.setProperty(dir, "server-port", String.valueOf(dev.valeria.vcc.workbench.sandbox.Relay.SERVER_PORT));
         Job job;
+        Path[] own;
         try {
-            Path[] own = sandboxFolders(box);
+            own = sandboxFolders(box);
             job = runner.startConsole("server", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, dir,
                     Map.of("JAVA_HOME", java.get().toString(), "JAVA_TOOL_OPTIONS", "-Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
                     dev.valeria.vcc.workbench.sandbox.Limits.server(mem), box, List.of(dir, own[0], own[1]), List.of(java.get()),
@@ -581,7 +621,7 @@ public final class WorkbenchTools {
         }
         servers.put(name, job);
         boolean done = waitForText(job, "Done (", Duration.ofMinutes(2));
-        String join = done ? startRelay(name, dir, box) : "";
+        String join = done ? startRelay(name, dir, box, own) : "";
         String head = done ? "Server \"" + name + "\" is up (job " + job.id() + "), " + (internet ? "WITH internet, online-mode on" : "offline, online-mode off") + ". " + join
                 : job.state() == Job.State.RUNNING ? "Server \"" + name + "\" is still loading (job " + job.id() + "); check server_log."
                 : "Server \"" + name + "\" stopped while starting: " + job.state() + ".";
@@ -593,7 +633,7 @@ public final class WorkbenchTools {
         String command = str(a, "command").strip();
         if (command.startsWith("/")) command = command.substring(1);
         if (!COMMAND.matcher(command).matches()) return refuse("server_command", a, "Commands are one line of at most 256 characters.");
-        Job job = servers.get(str(a, "name"));
+        Job job = servers.get(serverName(a));
         if (job == null || job.state() != Job.State.RUNNING) return refuse("server_command", a, "Test server \"" + str(a, "name") + "\" isn't running.");
         String before = job.tail(400);
         job.send(command);
@@ -604,7 +644,7 @@ public final class WorkbenchTools {
     }
 
     private ToolResult serverLog(JsonObject a) {
-        Job job = servers.get(str(a, "name"));
+        Job job = servers.get(serverName(a));
         if (job == null) return ToolResult.error("Test server \"" + str(a, "name") + "\" hasn't run since the workbench started. Its files are in test-servers/" + str(a, "name") + "/logs.");
         int lines = a.has("lines") ? Math.max(1, Math.min(200, a.get("lines").getAsInt())) : 40;
         return ToolResult.text(job.state() + " (" + job.elapsed().toSeconds() + " s)\n" + untrusted(job.tail(lines)));
@@ -614,14 +654,16 @@ public final class WorkbenchTools {
      * Starts the relay so Sean's Minecraft client can join at localhost:25565: a small relay in the server's own
      * sandbox (no network, tiny limits) and a 127.0.0.1-only listener in the helper. Both only copy bytes.
      */
-    private String startRelay(String name, Path dir, String box) {
+    private String startRelay(String name, Path dir, String box, Path[] own) {
         if (relayJar == null) return "";
         stopRelay(name);
+        Job relay = null;
         try {
+            // Plugins are running now, so nothing here creates, deletes or grants anything in the server's folders:
+            // the relay inside the sandbox replaces an old socket file itself, and its folders were granted at the
+            // server's start.
             Path sock = dir.resolve(dev.valeria.vcc.workbench.sandbox.Relay.SOCKET_NAME);
-            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), sock);
-            Path[] own = sandboxFolders(box);
-            Job relay = runner.start("relay", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of(
+            relay = runner.start("relay", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of(
                     relayJavaHome.resolve("bin").resolve(JavaLocator.javaExe()).toString(), "-Xmx64m", "-cp", relayJar.toString(),
                     "dev.valeria.vcc.workbench.sandbox.Relay", sock.toString(), String.valueOf(dev.valeria.vcc.workbench.sandbox.Relay.SERVER_PORT)), dir,
                     Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
@@ -638,9 +680,10 @@ public final class WorkbenchTools {
             // The listener on localhost:25565 lives exactly as long as the server: when the server job ends for any
             // reason (stop, crash, time or disk limit, emergency stop), the relay closes too.
             Job server = servers.get(name);
+            Job inner = relay;
             Thread watch = new Thread(() -> {
                 try {
-                    while (server != null && server.state() == Job.State.RUNNING && relay.state() == Job.State.RUNNING) Thread.sleep(1000);
+                    while (server != null && server.state() == Job.State.RUNNING && inner.state() == Job.State.RUNNING) Thread.sleep(1000);
                 } catch (InterruptedException ignored) {
                     // fall through and close
                 }
@@ -651,6 +694,7 @@ public final class WorkbenchTools {
             return "Join from Minecraft at localhost:" + dev.valeria.vcc.workbench.sandbox.Relay.CLIENT_PORT + " (Multiplayer > Direct Connection).";
         } catch (Exception e) {
             stopRelay(name);
+            if (relay != null) runner.cancel(relay.id()); // not in the map yet if the port was taken
             return "Joining isn't available this session (" + e.getMessage() + "); the console works.";
         }
     }
@@ -667,7 +711,7 @@ public final class WorkbenchTools {
     }
 
     private ToolResult serverStop(JsonObject a) throws Exception {
-        String name = str(a, "name");
+        String name = serverName(a);
         Job job = servers.get(name);
         stopRelay(name);
         if (job == null || job.state() != Job.State.RUNNING) return refuse("server_stop", a, "Test server \"" + name + "\" isn't running.");
@@ -731,7 +775,8 @@ public final class WorkbenchTools {
         if (p.matches(".*-[0-9a-f]{8}")) {
             throw new WorkbenchException("\"" + name + "\" ends like a generated sandbox name (-xxxxxxxx), so it could share another project's sandbox. Rename it.");
         }
-        if (!p.equals(name)) p = p + "-" + BuildFingerprint.sha256(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0, 8);
+        // At most 22 + 1 + 8 = 31 characters, the most one part of a sandbox name may have.
+        if (!p.equals(name)) p = p.substring(0, Math.min(p.length(), 22)) + "-" + BuildFingerprint.sha256(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0, 8);
         return p;
     }
 
@@ -755,7 +800,7 @@ public final class WorkbenchTools {
 
     // ---- helpers ----
 
-    private ToolResult report(Job job) throws IOException {
+    private ToolResult report(Job job) throws IOException, InterruptedException {
         StringBuilder b = new StringBuilder();
         if (job.state() == Job.State.RUNNING) {
             b.append("Gradle is still running (").append(job.elapsed().toSeconds()).append(" s). job id ").append(job.id())
@@ -765,26 +810,45 @@ public final class WorkbenchTools {
         b.append(job.state()).append(job.exitCode() == null ? "" : " (exit " + job.exitCode() + ")")
                 .append(" after ").append(job.elapsed().toSeconds()).append(" s. Full log: ").append(job.log()).append('\n');
         Build build = builds.get(job.id());
-        if (build != null && job.state() == Job.State.DONE) b.append(organize(job, build));
+        if (build != null && job.state() == Job.State.DONE) {
+            // Copied by the job's own thread, before its sandbox is free for another build.
+            boolean done = runner.awaitReleased(job, Duration.ofSeconds(50));
+            b.append(done ? organized.getOrDefault(job.id(), "No outputs were copied.\n") : "Outputs are still being copied; call job_status again.\n");
+        }
         else if (build != null) b.append("Nothing filed in builds/: only successful builds are.\n");
         b.append('\n').append(untrusted(job.tail(TAIL_LINES)));
         ToolResult r = ToolResult.text(b.toString());
         return job.state() == Job.State.DONE ? r : ToolResult.error(b.toString());
     }
 
-    private String organize(Job job, Build build) {
-        return organized.computeIfAbsent(job.id(), id -> {
-            try {
-                OutputOrganizer.Result r = OutputOrganizer.collect(ws.root(), build.project(), build.name(), clock.instant(), clock.getZone(), job.started());
-                String s = (r.jars() > 0 ? "Jars (" + r.jars() + "): " + r.builds() + "\n" : "No jars built.\n")
-                        + (r.reportFolders() > 0 ? "Test results: " + r.testResults() + "\n" : "")
-                        + (r.skipped() > 0 ? r.skipped() + " output file(s) not copied: links, too large, or over the copy limit.\n" : "");
-                log.event("outputs", obj("summary", s));
-                return s;
-            } catch (IOException e) {
-                return "Couldn't copy the outputs: " + e.getMessage() + "\n";
-            }
-        });
+    /** Runs when the build's last process is gone but its sandbox is still reserved, so nothing can change the files. */
+    private void organize(Job job, Build build) {
+        if (job.state() != Job.State.DONE) return;
+        String s;
+        try {
+            OutputOrganizer.Result r = OutputOrganizer.collect(ws.root(), build.project(), build.name(), clock.instant(), clock.getZone(), job.started());
+            s = (r.jars() > 0 ? "Jars (" + r.jars() + "): " + r.builds() + "\n" : "No jars built.\n")
+                    + (r.reportFolders() > 0 ? "Test results: " + r.testResults() + "\n" : "")
+                    + (r.skipped() > 0 ? r.skipped() + " output file(s) not copied: links, too large, or over the copy limit.\n" : "");
+            log.event("outputs", obj("summary", s));
+        } catch (IOException | RuntimeException e) {
+            s = "Couldn't copy the outputs: " + e.getMessage() + "\n";
+        }
+        organized.put(job.id(), s);
+    }
+
+    /** Null when the build files and the pins are exactly what was hashed; otherwise why the build is refused. */
+    private String changedSince(Map<String, String> files, Path project, Path gradleHome) {
+        try {
+            Map<String, String> now = fingerprint(project, gradleHome);
+            Map<String, String> then = new java.util.TreeMap<>(files);
+            then.keySet().removeIf(k -> k.startsWith("@"));
+            if (now.equals(then)) return null;
+            return "The build scripts changed while this request was being checked or allowed (" + String.join(", ", new TreeSet<>(BuildFingerprint.changed(then, now)))
+                    + "), so the build is refused. Run it again to see the new version.";
+        } catch (IOException e) {
+            return "Can't check the build scripts: " + e.getMessage();
+        }
     }
 
     private static Map<String, String> fingerprint(Path project, Path gradleHome) throws IOException {

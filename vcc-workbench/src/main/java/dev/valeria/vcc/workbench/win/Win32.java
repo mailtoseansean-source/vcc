@@ -120,6 +120,29 @@ final class Win32 {
             FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS), Linker.Option.captureCallState("GetLastError"));
     static final MethodHandle ConvertStringSecurityDescriptorToSecurityDescriptorW = adv("ConvertStringSecurityDescriptorToSecurityDescriptorW",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
+    /** FOLDERID_ProgramFiles, from Windows (not the environment). */
+    static java.nio.file.Path programFiles() throws Throwable {
+        MethodHandle get = LINKER.downcallHandle(SymbolLookup.libraryLookup("shell32", LIBS).find("SHGetKnownFolderPath").orElseThrow(),
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment id = a.allocate(16, 4); // {905e63b6-c1bf-494e-b29c-65b732d3d21a}
+            id.set(JAVA_INT, 0, 0x905e63b6);
+            id.set(java.lang.foreign.ValueLayout.JAVA_SHORT, 4, (short) 0xc1bf);
+            id.set(java.lang.foreign.ValueLayout.JAVA_SHORT, 6, (short) 0x494e);
+            byte[] rest = {(byte) 0xb2, (byte) 0x9c, 0x65, (byte) 0xb7, 0x32, (byte) 0xd3, (byte) 0xd2, 0x1a};
+            MemorySegment.copy(rest, 0, id, java.lang.foreign.ValueLayout.JAVA_BYTE, 8, 8);
+            MemorySegment out = a.allocate(ADDRESS);
+            int hr = (int) get.invoke(id, 0, MemorySegment.NULL, out);
+            MemorySegment p = out.get(ADDRESS, 0);
+            try {
+                if (hr != 0) throw new WinError("SHGetKnownFolderPath failed", hr);
+                return java.nio.file.Path.of(readWstr(p));
+            } finally {
+                CoTaskMemFree.invoke(p);
+            }
+        }
+    }
+
     static final MethodHandle GetFinalPathNameByHandleW = k32("GetFinalPathNameByHandleW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
     static final MethodHandle GetFileInformationByHandle = k32("GetFileInformationByHandle", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final int FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;

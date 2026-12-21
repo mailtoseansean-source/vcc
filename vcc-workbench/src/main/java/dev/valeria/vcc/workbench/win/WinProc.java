@@ -47,6 +47,8 @@ final class WinProc implements Proc {
 
     /** The AppContainer's own storage folder; set by the launcher right after start. */
     volatile Path storage;
+    /** Set by the launcher; runs once after the job is closed. */
+    volatile Runnable onClosed;
 
     @Override public java.util.List<Path> extraStorage() {
         Path s = storage;
@@ -266,6 +268,7 @@ final class WinProc implements Proc {
         } finally {
             handles.writeLock().unlock();
         }
+        if (onClosed != null) onClosed.run();
         // The job is dead, so every writer of the pipe is gone and a reader inside ReadFile gets ERROR_BROKEN_PIPE and
         // lets go. If it still hasn't after 10 s, leave the handle open (a small leak) rather than close it under it.
         try {

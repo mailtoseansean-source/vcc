@@ -74,3 +74,8 @@ entries that say the same thing into one rule and drop ones a later fix made obs
 - A global "last click was real" check is beaten by PostMessage after any real click. Tie the hook's point to the button.
 - Reserve a sandbox before hashing what will run in it, and hold it until the launch.
 - For permission changes keep one handle for read, change, check and undo, and compare GetFinalPathNameByHandleW.
+- 2026-12-21, fourth review. Don't tell Sean findings are "dealt with" on green tests alone: ask of each test whether it
+  would fail on the old code, and get the fixes reviewed.
+- Name sandboxes and reservations from the real folder (toRealPath), never the typed name: Windows ignores case.
+- Skipping a link while hashing build files hides code. Refuse the build instead.
+- Close check-then-use races by making sure no sandboxed code runs, not by trusting Windows' junction rule.

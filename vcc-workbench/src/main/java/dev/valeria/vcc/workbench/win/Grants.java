@@ -142,8 +142,8 @@ final class Grants {
      * Java and Gradle look up every parent folder's exact name (toRealPath lists each parent), so each parent of a
      * granted folder must be listable. The shared "vccworkbenchparentlist" capability gets list (RD), read
      * attributes (RA), traverse (X) and synchronize (S) on that one folder only, not inherited. This shows the
-     * names, sizes and dates of entries in those parent folders, never file contents. Folders Sean doesn't own
-     * (C:\ and C:\Users) need it once from an admin terminal; until then nothing starts.
+     * names, sizes and dates of entries in those parent folders, never file contents. Folders outside VCC (C:\,
+     * C:\Users and the home folder) need it once from a command Sean runs himself; until then nothing starts.
      */
     /**
      * Inside the VCC workspace a parent folder gets an entry for this one sandbox ({@code boxSid}), so one sandbox
@@ -159,8 +159,11 @@ final class Grants {
                 if (ParentAcl.has(sddl, who)) continue;
                 String acl = acl(p);
                 if (acl != null && everyAppContainer(acl, p, Set.of("RX", "R", "M", "F"))) continue;
-                record("parent", who, p);
-                if (ParentAcl.grant(p, who, backupDir)) continue;
+                // Folders outside VCC (C:\\, C:\\Users, the home folder) change only when Sean runs --parent-list grant.
+                if (who.equals(boxSid) && workspace != null && p.startsWith(workspace)) {
+                    record("parent", who, p);
+                    if (ParentAcl.grant(p, who, backupDir)) continue;
+                }
             } catch (WorkbenchException | IOException e) {
                 throw e;
             } catch (Throwable t) {
@@ -170,13 +173,9 @@ final class Grants {
         }
         if (!missing.isEmpty()) {
             throw new WorkbenchException("The sandbox needs to list folder names (not read files) in " + missing
-                    + ", and only an administrator can allow that for these Windows folders. Run workbench_status for the exact"
+                    + ", and the helper never changes folders outside VCC by itself. Run workbench_status for the exact"
                     + " one-time command, what it changes and how to undo it. Nothing was started.");
         }
-    }
-
-    synchronized void ensureParents(String capSid, Path folder) throws WorkbenchException, IOException {
-        ensureParents(capSid, capSid, folder);
     }
 
     static List<String> adminCommand(String capSid, Path folder) {

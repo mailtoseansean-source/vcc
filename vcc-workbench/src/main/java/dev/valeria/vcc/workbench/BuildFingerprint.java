@@ -34,15 +34,17 @@ public final class BuildFingerprint {
         Files.walkFileTree(project, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) throws IOException {
                 if (dir.equals(project)) return FileVisitResult.CONTINUE;
-                // Never follow a link or junction out of the project.
-                if (a.isSymbolicLink() || a.isOther() || !dir.toRealPath().startsWith(projectReal)) return FileVisitResult.SKIP_SUBTREE;
                 String name = lower(dir.getFileName().toString());
                 if (SKIP_DIRS.contains(name)) return FileVisitResult.SKIP_SUBTREE;
+                // Never follow a link or junction, and never skip one silently: Gradle would follow it (a buildSrc
+                // that points at build\\x, say) and run code nobody was shown.
+                if (a.isSymbolicLink() || a.isOther() || !dir.toRealPath().startsWith(projectReal)) throw linked(project, dir);
                 if (name.equals("src") && !isBuildLogic(project, dir.getParent(), included)) return FileVisitResult.SKIP_SUBTREE;
                 return FileVisitResult.CONTINUE;
             }
 
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
+                if (a.isSymbolicLink() || a.isOther()) throw linked(project, file);
                 if (!a.isRegularFile()) return FileVisitResult.CONTINUE;
                 String rel = rel(project, file);
                 if (isBuildFile(rel) || insideBuildLogicSource(project, file, included)) out.put(rel, sha256(file));
@@ -52,6 +54,10 @@ public final class BuildFingerprint {
         return out;
     }
 
+    private static IOException linked(Path base, Path p) {
+        return new IOException(rel(base, p) + " is a link or junction, so it could hide build code. Remove it or replace it with the real files.");
+    }
+
     /** init.d scripts, init.gradle(.kts) and gradle.properties of a Gradle user home, keyed "<gradle-home>/...". */
     public static Map<String, String> gradleHomeFiles(Path home) throws IOException {
         Map<String, String> out = new TreeMap<>();
@@ -59,14 +65,26 @@ public final class BuildFingerprint {
         try (var s = Files.list(home)) {
             for (Path f : s.toList()) {
                 String n = lower(f.getFileName().toString());
-                if (Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(f) && (n.equals("gradle.properties") || n.equals("init.gradle") || n.equals("init.gradle.kts"))) {
+                if ((n.equals("init.d") || n.startsWith("init.gradle") || n.equals("gradle.properties")) && dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(f)) throw linked(home, f);
+                if (Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS) && (n.equals("gradle.properties") || n.equals("init.gradle") || n.equals("init.gradle.kts"))) {
                     out.put("<gradle-home>/" + f.getFileName(), sha256(f));
                 }
             }
         }
         Path init = home.resolve("init.d");
-        for (Path f : dev.valeria.vcc.workbench.sandbox.Links.plainFiles(init, 8)) {
-            out.put("<gradle-home>/" + rel(home, f), sha256(f));
+        if (Files.isDirectory(init, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            Files.walkFileTree(init, new SimpleFileVisitor<>() {
+                @Override public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes a) throws IOException {
+                    if (a.isSymbolicLink() || a.isOther()) throw linked(home, dir);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
+                    if (a.isSymbolicLink() || a.isOther()) throw linked(home, file);
+                    if (a.isRegularFile()) out.put("<gradle-home>/" + rel(home, file), sha256(file));
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         }
         return out;
     }

@@ -37,6 +37,7 @@ public class WinEndToEndTest {
         new Workspace(Files.createDirectories(ws)).init();
         launcher = new WinSandboxLauncher(ws.getParent().resolve("grants.txt"), ws);
         jdk = Path.of(System.getProperty("java.home"));
+        TestParents.allow(launcher, List.of(ws, jdk, Path.of(Win32.class.getProtectionDomain().getCodeSource().getLocation().toURI())));
     }
 
     private static Path[] own(String box) throws Exception {

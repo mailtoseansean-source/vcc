@@ -16,6 +16,8 @@ public final class Job {
     volatile String sandbox = "";
     /** True once every process of the job is gone and its sandbox was cleaned up (or is still used by another job). */
     volatile boolean released;
+    /** Runs once when the job has ended and its processes are gone, before its sandbox is free again. */
+    volatile java.util.function.Consumer<Job> afterEnd;
 
     private final String id;
     private final String kind;

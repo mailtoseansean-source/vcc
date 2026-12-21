@@ -115,12 +115,18 @@ public final class ApprovalWindow {
         boolean guard = clickGuard();
         allow.setEnabled(guard);
         if (!guard) allow.setToolTipText("Allow is off: this PC can't tell a real click from an automated one here.");
+        long[] shownAt = {Long.MAX_VALUE};
         allow.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override public void mouseReleased(java.awt.event.MouseEvent e) {
                 if (!allow.isEnabled() || !allow.contains(e.getPoint()) || e.getButton() != java.awt.event.MouseEvent.BUTTON1) return;
                 java.awt.Rectangle r = javax.swing.SwingUtilities.convertRectangle(allow.getParent(), allow.getBounds(), frame.getRootPane());
                 double scale = frame.getGraphicsConfiguration().getDefaultTransform().getScaleX();
-                if (physical(windowTitle, r, scale)) System.exit(ALLOW_EXIT_CODE);
+                boolean real = physical(windowTitle, r, scale);
+                if (System.nanoTime() - shownAt[0] < 1_000_000_000L) { // a click already on its way when the window popped up
+                    countdown.setText("The window just opened. Read it, then click Allow.");
+                    return;
+                }
+                if (real) System.exit(ALLOW_EXIT_CODE);
                 countdown.setText("That click didn't come from your mouse on this button. Click Allow again with your mouse.");
             }
         });
@@ -148,6 +154,7 @@ public final class ApprovalWindow {
         });
         tick.start();
 
+        shownAt[0] = System.nanoTime();
         frame.setVisible(true);
         frame.toFront();
         deny.requestFocusInWindow();

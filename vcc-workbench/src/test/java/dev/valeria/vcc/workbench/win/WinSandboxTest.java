@@ -50,6 +50,12 @@ public class WinSandboxTest {
         Path mainClasses = Path.of(Win32.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         classpath = testClasses + ";" + mainClasses;
         readOnly = List.of(Path.of(System.getProperty("java.home")), testClasses, mainClasses);
+        List<Path> above = new ArrayList<>(readOnly);
+        above.add(ws);
+        String setup = launcher.setupNeeded(ws);
+        System.out.println("SETUP before the grant: " + setup);
+        TestParents.allow(launcher, above);
+        assertEquals("", launcher.setupNeeded(ws));
         System.out.println("SANDBOX TEST user.home=" + System.getProperty("user.home") + " workspace=" + ws);
     }
 
@@ -443,6 +449,7 @@ public class WinSandboxTest {
         Map<Path, String> before = new java.util.HashMap<>();
         for (Path f : watched) before.put(f, ParentAcl.read(f));
         WinSandboxLauncher l2 = new WinSandboxLauncher(b2.resolve("grants.txt"), w2);
+        TestParents.allow(l2, List.of(w2));
         List<String> cmd = List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED",
                 "-cp", classpath, SandboxProbe.class.getName(), "write", proj.resolve("x.txt").toString());
         try (Proc p = l2.launch(new LaunchSpec(cmd, proj, Map.of(), new Limits(1024, 100, 8), "vcc.probe.r", List.of(proj, h, t), readOnly, false, h, t))) {
@@ -504,6 +511,127 @@ public class WinSandboxTest {
         assertNotNull("granting a junction must be refused", refused);
         assertTrue(refused.getMessage(), refused.getMessage().contains("link or junction"));
         Files.deleteIfExists(wsJunction);
+    }
+
+    /** C:\\ and C:\\Users themselves: grant and undo must leave exactly the permission text that was there. */
+    @Test public void theRealSystemFoldersRoundTripExactly() throws Throwable {
+        String cap = new WinSandboxLauncher(base.resolve("rt.txt"), ws, "vccroundtriptest").parentListSid();
+        for (Path p : ParentListSetup.parents(Path.of(System.getProperty("user.home"), "VCC"))) {
+            String before = ParentAcl.read(p);
+            assertTrue(ParentAcl.grant(p, cap, base.resolve("rt-backup")));
+            String with = ParentAcl.read(p);
+            ParentAcl.revoke(p, cap, base.resolve("rt-backup"));
+            String after = ParentAcl.read(p);
+            System.out.println("ROUND TRIP " + p + "\n  before " + before + "\n  with   " + with + "\n  after  " + after);
+            assertNotEquals(before, with);
+            assertEquals(before, after);
+        }
+    }
+
+    /** Folders outside VCC never change unless Sean runs the grant command. */
+    @Test public void aLaunchNeverChangesFoldersOutsideTheWorkspace() throws Throwable {
+        Path b3 = Files.createTempDirectory("vcc-noauto-test").toRealPath();
+        Path w3 = Files.createDirectories(b3.resolve("VCC"));
+        Path own = Files.createDirectories(w3.resolve("plugins/n"));
+        String before = ParentAcl.read(b3);
+        WinSandboxLauncher l3 = new WinSandboxLauncher(b3.resolve("grants.txt"), w3);
+        try (Proc p = l3.launch(new LaunchSpec(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "-version"), own, Map.of(),
+                new Limits(1024, 100, 8), "vcc.probe.n", List.of(own), readOnly, false, own, own))) {
+            fail("must not start");
+        } catch (WorkbenchException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains(b3.toString()));
+        }
+        assertEquals(before, ParentAcl.read(b3));
+        assertTrue(l3.setupNeeded(w3).contains("revoke --expect-sha256"));
+    }
+
+    private static Path junction(Path link, Path target) throws Exception {
+        Process mk = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+        String out = new String(mk.getInputStream().readAllBytes());
+        mk.waitFor();
+        assertTrue(out, Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        return link;
+    }
+
+    /** A junction HIGHER in the path (not the folder itself) must not redirect a permission change. */
+    @Test public void permissionChangesRefuseAJunctionHigherInThePath() throws Throwable {
+        Path r = Files.createTempDirectory("vcc-mid-test").toRealPath();
+        Path real = Files.createDirectories(r.resolve("real/inner"));
+        Path j = junction(r.resolve("j"), r.resolve("real"));
+        String before = ParentAcl.read(real);
+        try {
+            ParentAcl.grant(j.resolve("inner"), launcher.parentListSid(), r.resolve("backup"));
+            fail("must refuse");
+        } catch (WorkbenchException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("actually opened as"));
+        } finally {
+            Files.delete(j);
+        }
+        assertEquals(before, ParentAcl.read(real));
+    }
+
+    @Test public void letterCaseDoesNotMakeASecondProject() throws Exception {
+        Path w = Files.createDirectories(base.resolve("casews")).toRealPath();
+        dev.valeria.vcc.workbench.Workspace cased = new dev.valeria.vcc.workbench.Workspace(w);
+        cased.init();
+        Path p = Files.createDirectories(w.resolve("plugins/hello"));
+        Files.writeString(p.resolve("gradlew.bat"), "");
+        assertEquals("hello", cased.projectDir("HELLO").getFileName().toString());
+        assertEquals("hello", cased.projectDir("hello").getFileName().toString());
+    }
+
+    /** What this Windows really does when sandboxed code makes junctions. The helper doesn't rely on it. */
+    @Test public void junctionsFromTheSandboxReachNothingNew() throws Exception {
+        String cmd = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\cmd.exe";
+        Path ownTarget = Files.createDirectories(projA.resolve("jt"));
+        Map<String, Path> targets = new java.util.LinkedHashMap<>();
+        targets.put("its own folder", ownTarget);
+        targets.put("another project", projB);
+        targets.put("home folder", Path.of(System.getProperty("user.home")));
+        targets.put("Windows folder", Path.of(System.getenv().getOrDefault("SystemRoot", "C:\\Windows")));
+        for (var t : targets.entrySet()) {
+            Path link = projA.resolve("jl-" + UUID.randomUUID());
+            String made = run(false, new Limits(1024, 100, 8), List.of(), "exec", cmd, "/d", "/c", "mklink /J " + link + " " + t.getValue());
+            boolean exists = Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            String name = "jx-" + UUID.randomUUID() + ".txt";
+            String wrote = exists ? run("write", link.resolve(name).toString()).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?") : "not made";
+            System.out.println("JUNCTION MATRIX to " + t.getKey() + ": created=" + exists + ", write through it: " + wrote);
+            if (exists) Files.delete(link);
+            if (!t.getValue().equals(ownTarget)) assertFalse(t.getKey(), Files.exists(t.getValue().resolve(name)));
+        }
+    }
+
+    /** The relay starts beside a running server: it may use the folders the server has, never add new ones. */
+    @Test public void aRunningSandboxGetsNoNewFolders() throws Exception {
+        Path extra = Files.createDirectories(ws.resolve("plugins/extra"));
+        String before = "";
+        try (Proc p = start(false, new Limits(1024, 100, 8), List.of(), "sleep", "30000")) {
+            assertTrue(run("write", projA.resolve("beside.txt").toString()).contains("PROBE write OK")); // same folders: fine
+            try (Proc q = launcher.launch(new LaunchSpec(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "-version"), projA, Map.of(),
+                    new Limits(1024, 100, 8), "vcc.probe.a", List.of(projA, home, tmp, extra), readOnly, false, home, tmp))) {
+                fail("must not start");
+            } catch (WorkbenchException e) {
+                before = e.getMessage();
+            }
+        }
+        assertTrue(before, before.contains("no new writable folder"));
+    }
+
+    @Test public void theAdminStepRefusesUnsafeWaysToRunIt() {
+        Path pf = Path.of("C:\\Program Files"), jar = pf.resolve("VCC Workbench\\w.jar"), java = pf.resolve("Java\\jdk");
+        String sha = "ab".repeat(32);
+        assertNull(ParentListSetup.elevatedProblem(jar, java, pf, Map.of("PATH", "x"), List.of("-Xmx1g"), sha, sha.toUpperCase()));
+        assertNotNull(ParentListSetup.elevatedProblem(Path.of("C:\\Users\\x\\w.jar"), java, pf, Map.of(), List.of(), sha, sha));
+        assertNotNull(ParentListSetup.elevatedProblem(jar, Path.of("C:\\Users\\x\\jdk"), pf, Map.of(), List.of(), sha, sha));
+        assertNotNull(ParentListSetup.elevatedProblem(jar, java, pf, Map.of("Java_Tool_Options", "-javaagent:x"), List.of(), sha, sha));
+        assertNotNull(ParentListSetup.elevatedProblem(jar, java, pf, Map.of(), List.of("-javaagent:x.jar"), sha, sha));
+        assertNotNull(ParentListSetup.elevatedProblem(jar, java, pf, Map.of(), List.of(), sha, "cd".repeat(32)));
+        assertNotNull(ParentListSetup.elevatedProblem(jar, java, pf, Map.of(), List.of(), sha, null));
+    }
+
+    @Test public void windowsItselfSaysWhereProgramFilesIs() throws Exception {
+        assertTrue(Files.isDirectory(ParentListSetup.programFiles()));
+        assertEquals(Path.of(System.getenv("ProgramFiles")), ParentListSetup.programFiles());
     }
 
     @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {

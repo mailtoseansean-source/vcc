@@ -15,8 +15,8 @@ import java.nio.file.StandardOpenOption;
  * Reads and writes the helper does inside folders a sandbox can change. Every folder on the way must be a plain
  * folder (no link or junction), and the file itself is opened without following a link (NOFOLLOW_LINKS), so a
  * link swapped in for the file after the check can't redirect it. A folder in the middle of the path swapped for a
- * junction between check and open still could: Windows lets a sandbox make a junction only to a place that sandbox
- * can already write, which limits what that reaches. Reads are size-capped.
+ * junction between check and open still could, so callers only use this while no sandboxed code that can write there
+ * is running (JobRunner.reserve). Reads are size-capped.
  */
 public final class SafeFiles {
     public static final long MAX_READ = 4L * 1024 * 1024;

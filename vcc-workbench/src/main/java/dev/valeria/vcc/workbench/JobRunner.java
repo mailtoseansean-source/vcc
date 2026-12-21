@@ -82,15 +82,20 @@ public final class JobRunner implements AutoCloseable {
 
     public Job start(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
             throws WorkbenchException, IOException {
-        return start(kind, testSpec(command, dir, env), limit, false);
+        return start(kind, testSpec(command, dir, env), limit, false, null);
     }
 
     public Job start(String kind, LaunchSpec spec, Duration limit) throws WorkbenchException, IOException {
-        return start(kind, spec, limit, false);
+        return start(kind, spec, limit, false, null);
+    }
+
+    /** afterEnd runs once the job's processes are gone, while its sandbox still counts as busy. */
+    public Job start(String kind, LaunchSpec spec, Duration limit, java.util.function.Consumer<Job> afterEnd) throws WorkbenchException, IOException {
+        return start(kind, spec, limit, false, afterEnd);
     }
 
     public Job startConsole(String kind, LaunchSpec spec, Duration limit) throws WorkbenchException, IOException {
-        return start(kind, spec, limit, true);
+        return start(kind, spec, limit, true, null);
     }
 
     public String launcherDescription() {
@@ -112,7 +117,7 @@ public final class JobRunner implements AutoCloseable {
     /** Like {@link #start}, but the job keeps a console Claude can type into with {@link Job#send}. */
     public Job startConsole(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
             throws WorkbenchException, IOException {
-        return start(kind, testSpec(command, dir, env), limit, true);
+        return start(kind, testSpec(command, dir, env), limit, true, null);
     }
 
     /** Keeps a sandbox free of other jobs until closed. Empty until reserve() fills it. */
@@ -156,12 +161,23 @@ public final class JobRunner implements AutoCloseable {
         reserved.put(sandbox, hold);
     }
 
+    /** Waits until the job's processes are gone and its afterEnd step is done. False if that takes too long. */
+    public synchronized boolean awaitReleased(Job job, Duration max) throws InterruptedException {
+        long end = System.nanoTime() + max.toNanos();
+        while (!job.released) {
+            long left = (end - System.nanoTime()) / 1_000_000;
+            if (left <= 0) return false;
+            wait(left);
+        }
+        return true;
+    }
+
     private Job unreleased(String sandbox) {
         for (Job j : jobs.values()) if (sandbox.equals(j.sandbox) && !j.released) return j;
         return null;
     }
 
-    private synchronized Job start(String kind, LaunchSpec spec, Duration limit, boolean console)
+    private synchronized Job start(String kind, LaunchSpec spec, Duration limit, boolean console, java.util.function.Consumer<Job> afterEnd)
             throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
         if (blocked.isPresent()) throw new WorkbenchException(blocked.get());
@@ -189,6 +205,7 @@ public final class JobRunner implements AutoCloseable {
             writable.addAll(p.extraStorage());
             job.writable = List.copyOf(writable);
             job.sandbox = spec.sandboxName();
+            job.afterEnd = afterEnd;
             job.diskLimitBytes = spec.limits().diskMb() * 1024L * 1024L;
             jobs.put(id, job);
             pruneJobLogs();
@@ -242,7 +259,13 @@ public final class JobRunner implements AutoCloseable {
             } catch (IOException | RuntimeException ignored) {
                 // already closed
             }
-            releaseIfIdle(job);
+            try {
+                if (job.afterEnd != null) job.afterEnd.accept(job);
+            } catch (RuntimeException e) {
+                System.err.println("[vcc-workbench] after job " + job.id() + ": " + e);
+            } finally {
+                releaseIfIdle(job);
+            }
         }
     }
 

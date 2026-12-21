@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The one-time setup for parent folders Sean doesn't own (C:\ and C:\Users), as a command he runs himself in an
+ * The one-time setup for the folders above VCC (C:\, C:\Users and the home folder), as a command he runs himself in an
  * administrator terminal: java -jar vcc-workbench.jar --root VCC --parent-list plan|grant|revoke.
  * plan changes nothing and prints the exact before/after permission text for every parent of the workspace.
  */
@@ -45,34 +45,50 @@ public final class ParentListSetup {
      */
     static void checkElevatedCopy(String expectSha) throws Exception {
         Path jar = ownJar();
-        if (jar == null) throw new WorkbenchException("grant must run from the helper jar.");
-        String pf = System.getenv("ProgramFiles");
-        if (pf == null || !jar.toRealPath().startsWith(Path.of(pf).toRealPath())) {
-            throw new WorkbenchException("grant only runs from a copy of the helper under " + pf + " (only administrators can change files there). This one is at " + jar + ". Nothing was changed.");
+        if (jar == null) throw new WorkbenchException("This must run from the helper jar.");
+        String why = elevatedProblem(jar.toRealPath(), Path.of(System.getProperty("java.home")).toRealPath(), programFiles().toRealPath(), System.getenv(),
+                java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments(), ownJarSha(), expectSha);
+        if (why != null) throw new WorkbenchException(why + " Nothing was changed.");
+    }
+
+    /** Program Files as Windows itself reports it (an environment variable could be changed). */
+    static Path programFiles() throws Exception {
+        try {
+            return Win32.programFiles();
+        } catch (Throwable t) {
+            throw new WorkbenchException("Couldn't ask Windows where Program Files is: " + t);
         }
+    }
+
+    /** Why this run must not act as administrator, or null. */
+    static String elevatedProblem(Path jar, Path javaHome, Path pf, java.util.Map<String, String> env, List<String> jvmArgs, String sha, String expectSha) {
+        if (!jar.startsWith(pf)) return "As administrator this only runs from a copy of the helper under " + pf + " (only administrators can change files there). This one is at " + jar + ".";
         // The Java that runs this must be admin-only too, and nothing may load extra code into it before main().
-        Path javaHome = Path.of(System.getProperty("java.home")).toRealPath();
-        if (!javaHome.startsWith(Path.of(pf).toRealPath())) {
-            throw new WorkbenchException("As administrator, use a Java installed under " + pf + ", not " + javaHome + ". Nothing was changed.");
-        }
-        for (String v : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH")) {
-            String val = System.getenv(v);
-            if (val != null && !val.isBlank()) {
-                throw new WorkbenchException("The environment variable " + v + " is set, so other code could run inside this administrator command. "
-                        + "Open a new administrator terminal, run: set " + v + "=   and try again. Nothing was changed.");
+        if (!javaHome.startsWith(pf)) return "As administrator, use a Java installed under " + pf + ", not " + javaHome + ".";
+        for (var e : env.entrySet()) {
+            String k = e.getKey().toUpperCase(java.util.Locale.ROOT);
+            if (List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH").contains(k) && !e.getValue().isBlank()) {
+                return "The environment variable " + k + " is set, so other code could run inside this administrator command. "
+                        + "Open a new administrator terminal, run: set " + k + "=   and try again.";
             }
         }
-        for (String arg : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+        for (String arg : jvmArgs) {
             String l = arg.toLowerCase(java.util.Locale.ROOT);
             if (l.startsWith("-javaagent") || l.startsWith("-agentlib") || l.startsWith("-agentpath") || l.startsWith("-xbootclasspath")
                     || l.startsWith("--patch-module") || l.startsWith("-djava.system.class.loader")) {
-                throw new WorkbenchException("Java was started with " + arg + ", which can run other code. Run it without that. Nothing was changed.");
+                return "Java was started with " + arg + ", which can run other code. Run it without that.";
             }
         }
-        String sha = ownJarSha();
         if (expectSha == null || !sha.equalsIgnoreCase(expectSha.strip())) {
-            throw new WorkbenchException("The helper jar's SHA-256 is " + sha + ", which doesn't match --expect-sha256 " + expectSha + ". Nothing was changed.");
+            return "The helper jar's SHA-256 is " + sha + ", which doesn't match --expect-sha256 " + expectSha + ".";
         }
+        return null;
+    }
+
+    /** The command line for this jar and Java, ready to paste. */
+    static String command(Path root, String mode) throws Exception {
+        Path jar = ownJar();
+        return "\"" + Path.of(System.getProperty("java.home"), "bin", "java.exe") + "\" -jar \"" + (jar == null ? "vcc-workbench.jar" : jar) + "\" --root \"" + root + "\" --parent-list " + mode;
     }
 
     public static String run(String mode, Path root, Path grantsFile, boolean elevated) throws Throwable {
@@ -96,27 +112,34 @@ public final class ParentListSetup {
                             .append("  now:   ").append(now).append('\n')
                             .append("  after: ").append(ParentAcl.withAce(now, cap)).append('\n');
                 }
-                b.append("\nUndo at any time: the same command with --parent-list revoke (removes exactly this entry).");
+                b.append("\nUndo at any time, in an administrator terminal, from the same Program Files copy used for grant:\n  --parent-list revoke --expect-sha256 ")
+                        .append(ownJarSha().isEmpty() ? "<checksum>" : ownJarSha()).append("\n  (removes exactly this entry; other permission changes made since are kept)");
             }
             case "grant" -> {
                 if (!elevated) throw new WorkbenchException("grant needs an administrator terminal (it changes C:\\ and C:\\Users).");
                 checkElevatedCopy(expectSha);
+                boolean all = true;
                 for (Path p : parents(root)) {
                     boolean ok = ParentAcl.grant(p, cap, backups);
+                    all &= ok;
                     b.append(ok ? "OK   " : "FAIL ").append(p).append('\n');
                 }
                 b.append("Originals saved in ").append(backups).append('.');
+                if (!all) throw new WorkbenchException(b.toString());
             }
             case "revoke" -> {
                 if (elevated) checkElevatedCopy(expectSha); // an administrator run of a swapped jar is just as dangerous for undo
+                boolean all = true;
                 for (Path p : parents(root)) {
                     try {
-                        ParentAcl.revoke(p, cap);
+                        ParentAcl.revoke(p, cap, backups);
                         b.append("removed ").append(p).append('\n');
                     } catch (Throwable t) {
+                        all = false;
                         b.append("couldn't remove ").append(p).append(" (").append(t.getMessage()).append(")").append(elevated ? "" : "; C:\\ and C:\\Users need an administrator terminal").append('\n');
                     }
                 }
+                if (!all) throw new WorkbenchException(b.toString());
             }
             case "revoke-all" -> {
                 // Its list of folders is a file any program running as Sean can edit, so never act on it as administrator.

@@ -226,11 +226,7 @@ final class ParentAcl {
                 String before = readH(a, st, h, folder);
                 if (has(before, capSid)) return true;
                 String after = withAce(before, capSid);
-                Files.createDirectories(backupDir);
-                // A new file for every change (never reused, never through a link), so the backup always matches what was there just before.
-                Path backup = backupDir.resolve(backupName(folder) + "." + System.currentTimeMillis() + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
-                Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
-                        java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                Path backup = backup(folder, before, capSid, backupDir);
                 writeH(a, st, h, folder, after);
                 String check = readH(a, st, h, folder);
                 if (!withoutAce(check, capSid).equalsIgnoreCase(before) || !has(check, capSid)) {
@@ -247,8 +243,21 @@ final class ParentAcl {
         }
     }
 
-    /** Removes exactly our entry again, through one handle. */
+    /** A new file for every change (never reused, never through a link), with the permissions from just before it. */
+    private static Path backup(Path folder, String before, String capSid, Path backupDir) throws java.io.IOException {
+        Files.createDirectories(backupDir);
+        Path backup = backupDir.resolve(backupName(folder) + "." + System.currentTimeMillis() + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
+        Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        return backup;
+    }
+
     static void revoke(Path folder, String capSid) throws Throwable {
+        revoke(folder, capSid, null);
+    }
+
+    /** Removes exactly our entry again, through one handle. Saves the permissions from just before if backupDir is given. */
+    static void revoke(Path folder, String capSid, Path backupDir) throws Throwable {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
             MemorySegment h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
@@ -256,6 +265,7 @@ final class ParentAcl {
                 String now = readH(a, st, h, folder);
                 if (!has(now, capSid)) return;
                 String want = withoutAce(now, capSid);
+                if (backupDir != null) backup(folder, now, capSid, backupDir);
                 writeH(a, st, h, folder, want);
                 String got = readH(a, st, h, folder);
                 if (!got.equalsIgnoreCase(want)) throw new WorkbenchException("After removing the entry, " + folder + " reads " + got + " instead of " + want + ".");

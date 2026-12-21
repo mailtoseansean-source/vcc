@@ -28,6 +28,7 @@ public class WorkbenchToolsTest {
     private Path root;
     private JobRunner runner;
     private ToolRegistry registry;
+    private WorkbenchTools tools;
     private final List<String> asked = new ArrayList<>();
     private boolean answer = true;
     private Runnable whileAsking; // runs once while an Allow window is "open"
@@ -49,7 +50,7 @@ public class WorkbenchToolsTest {
         Files.writeString(bin.resolve(JavaLocator.javaExe()), "#!/bin/sh\necho \"ARGS $*\"\necho 'Done (1.0s)! For help, type \"help\"'\n"
                 + "while read line; do echo \"cmd: $line\"; if [ \"$line\" = stop ]; then echo bye; exit 0; fi; done\n");
         Files.setPosixFilePermissions(bin.resolve(JavaLocator.javaExe()), PosixFilePermissions.fromString("rwxr-xr-x"));
-        WorkbenchTools tools = new WorkbenchTools(ws, stop, runner, log, store, approvals, () -> Optional.of(java21), Clock.systemUTC(),
+        tools = new WorkbenchTools(ws, stop, runner, log, store, approvals, () -> Optional.of(java21), Clock.systemUTC(),
                 Duration.ofSeconds(20));
         tools.paperSource(new WorkbenchTools.PaperSource() {
             @Override public String buildsJson(String version) {
@@ -254,6 +255,86 @@ public class WorkbenchToolsTest {
         // a project literally named like another one's generated name is refused, so the two can't share a sandbox
         String generated = WorkbenchTools.sandboxPart("Hello");
         assertThrows(WorkbenchException.class, () -> WorkbenchTools.sandboxPart(generated));
+    }
+
+    private static final String BUILD_HELLO = "{\"project\":\"hello\",\"tasks\":[\"build\"]}";
+
+    /** On Windows "Hello" and "hello" are one folder; here a link gives the same folder a second name. */
+    @Test public void aSecondNameForTheSameFolderGetsTheSameSandbox() throws Exception {
+        Path p = fakeProject("hello");
+        Files.createSymbolicLink(root.resolve("mods/alias"), p);
+        Job busy = runner.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "sleep 30"), p, java.util.Map.of(),
+                new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8), "vcc.build.mods.hello", List.of(p), List.of(), false), Duration.ofSeconds(60));
+        String out = call("gradle_run", "{\"project\":\"alias\",\"tasks\":[\"build\"]}");
+        assertTrue(out, out.startsWith("ERROR") && out.contains(busy.id()));
+        assertEquals(0, asked.size());
+    }
+
+    @Test public void aLinkThatCouldHideBuildCodeIsRefused() throws Exception {
+        Path p = fakeProject("hello");
+        assertFalse(call("gradle_run", BUILD_HELLO).startsWith("ERROR"));
+        Path hidden = Files.createDirectories(p.resolve("build/x"));
+        Files.createSymbolicLink(p.resolve("buildSrc"), hidden);
+        String out = call("gradle_run", BUILD_HELLO);
+        assertTrue(out, out.startsWith("ERROR") && out.contains("buildSrc"));
+        Files.delete(p.resolve("buildSrc"));
+        Path initD = root.resolve(".gradle-home/vcc.build.mods.hello/init.d");
+        Files.createSymbolicLink(initD, hidden);
+        out = call("gradle_run", BUILD_HELLO);
+        assertTrue(out, out.startsWith("ERROR") && out.contains("init.d"));
+        assertEquals(1, asked.size());
+    }
+
+    @Test public void scriptsEditedDuringTheInternetQuestionDontRun() throws Exception {
+        Path p = fakeProject("hello");
+        String online = "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}";
+        assertFalse(call("gradle_run", online).startsWith("ERROR"));
+        whileAsking = () -> {
+            try {
+                Files.writeString(p.resolve("build.gradle"), "println 'changed'\n");
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        };
+        String out = call("gradle_run", online);
+        assertTrue(out, out.startsWith("ERROR") && out.contains("changed"));
+    }
+
+    @Test public void longNamesWithCapitalsBuild() throws Exception {
+        fakeProject("Valeria_Champions_Arena");
+        String out = call("gradle_run", "{\"project\":\"Valeria_Champions_Arena\",\"tasks\":[\"build\"]}");
+        assertFalse(out, out.startsWith("ERROR"));
+    }
+
+    @Test public void aBusyJoinPortDoesntBlockTheNextServerStart() throws Exception {
+        readyServer();
+        tools.relayRuntime(Path.of(System.getProperty("java.home")),
+                Path.of(dev.valeria.vcc.workbench.sandbox.Relay.class.getProtectionDomain().getCodeSource().getLocation().toURI()));
+        try (java.net.ServerSocket busy = new java.net.ServerSocket(25565, 1, java.net.InetAddress.getLoopbackAddress())) {
+            String first = call("server_start", "{\"name\":\"test1\"}");
+            assertTrue(first, first.contains("Joining isn't available"));
+            call("server_stop", "{\"name\":\"test1\"}");
+        }
+        String second = call("server_start", "{\"name\":\"test1\"}");
+        assertFalse(second, second.startsWith("ERROR"));
+        assertTrue(second, second.contains("Join from Minecraft"));
+        call("server_stop", "{\"name\":\"test1\"}");
+        String third = call("server_start", "{\"name\":\"test1\"}"); // the socket file from last time must not stop it
+        assertTrue(third, third.contains("Join from Minecraft"));
+        call("server_stop", "{\"name\":\"test1\"}");
+    }
+
+    @Test public void nothingIsInstalledIntoARunningServer() throws Exception {
+        readyServer();
+        Path built = Files.createDirectories(root.resolve("builds/myplugin/1.0-20261221-080000"));
+        Files.writeString(built.resolve("myplugin-1.0.jar"), "jar");
+        call("server_start", "{\"name\":\"test1\"}");
+        String install = "{\"name\":\"test1\",\"build\":\"myplugin/1.0-20261221-080000/myplugin-1.0.jar\"}";
+        String out = call("server_install", install);
+        assertTrue(out, out.startsWith("ERROR") && out.contains("server_stop"));
+        assertFalse(Files.exists(root.resolve("test-servers/test1/plugins/myplugin-1.0.jar")));
+        call("server_stop", "{\"name\":\"test1\"}");
+        assertFalse(call("server_install", install).startsWith("ERROR"));
     }
 
     @Test public void aBuildIsRefusedBeforeAskingWhileItsSandboxIsBusy() throws Exception {

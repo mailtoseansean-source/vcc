@@ -7,7 +7,8 @@ Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. S
 | Version | Where | State (checked) |
 |---|---|---|
 | 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
-| 0.3.0 (stage 3 sandbox) | branch `dev/workbench-stage3` | Three independent reviews; findings fixed; 53/53 Windows CI tests, self-test 24/24 there; NOT on Sean's PC yet, waiting for his approval (2026-12-21) |
+| 0.3.0 | HELD | Fourth review found bugs. The jar is in Sean's `.vcc` but must not be used |
+| 0.3.1 (stage 3 sandbox) | branch `dev/workbench-stage3` | Fixes for the fourth review; needs Sean's approval before copying to his PC (2026-12-21) |
 
 Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
 tested protections, not proof of complete security.
@@ -54,9 +55,9 @@ clipboard or other windows), clean environment. The helper checks: Allow windows
 ## One-time setup on Sean's PC (0.3.0)
 
 - Helper runs on Java 25 (Adoptium 25 is installed); builds and servers stay on Java 21.
-- C:\ and C:\Users need one list-only entry each for the sandbox capability, from an admin terminal. The admin
+- C:\, C:\Users and C:\Users\mailt need one list-only entry each (the helper never changes them by itself) for the sandbox capability, from an admin terminal. The admin
   command only runs from a copy under Program Files whose SHA-256 matches the one from CI:
-  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.0.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
+  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.1.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
   `plan` (no admin, changes nothing) shows before/after; `revoke` undoes it.
   Always show Sean `plan` output and the revoke command before asking. Never run it for him.
 - The admin command also needs Java under Program Files and a terminal without JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,

@@ -71,20 +71,16 @@ public final class WinSandboxLauncher implements Launcher {
 
     @Override public String setupNeeded(Path ws) {
         try {
-            // Read-only: this only looks. Folders Sean owns (his user folder) are granted at the first launch, no admin.
+            // Read-only: this only looks. Nothing outside VCC is ever changed without Sean running the grant command.
             List<Path> missing = ParentListSetup.missing(ws, parentListSid());
-            Path home = Path.of(System.getProperty("user.home")).toAbsolutePath().normalize();
-            missing.removeIf(p -> p.startsWith(home));
             if (missing.isEmpty()) return "";
-            String jar = Path.of(WinSandboxLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
-            String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
-            String cmd = "\"" + java + "\" -jar \"" + jar + "\" --root \"" + ws + "\" --parent-list ";
-            return "One-time admin step needed for " + missing + ": sandboxes may list folder names (not open files) there.\n"
-                    + "  See exactly what changes (changes nothing): " + cmd + "plan\n"
-                    + "  Apply (Claude gives you these steps one at a time; nothing runs as admin from your user folder):\n"
+            return "One-time step needed for " + missing + ": sandboxes may list folder names (not open files) there. Nothing sandboxed starts until then.\n"
+                    + "  See exactly what changes (changes nothing, normal terminal): " + ParentListSetup.command(ws, "plan") + "\n"
+                    + "  Apply (Claude gives you these steps one at a time):\n"
                     + "    1. In an administrator terminal, copy the jar to C:\\Program Files\\VCC Workbench\\ (only admins can change files there).\n"
-                    + "    2. Check its SHA-256 matches the one from the release, then run from that copy: ... --parent-list grant --expect-sha256 <hash>\n"
-                    + "  Undo, in an administrator terminal, from the same copy: ... --parent-list revoke";
+                    + "    2. Check that copy with Windows itself: certutil -hashfile <copy> SHA256. Compare it with the checksum you were given.\n"
+                    + "    3. Run from that copy: ... --parent-list grant --expect-sha256 <checksum>\n"
+                    + "  Undo, in an administrator terminal, from the same copy: ... --parent-list revoke --expect-sha256 <checksum>";
         } catch (Throwable t) {
             return "Couldn't check the parent folders: " + t.getMessage();
         }
@@ -94,13 +90,48 @@ public final class WinSandboxLauncher implements Launcher {
         return new SelfTest(this, workspace).run();
     }
 
+    private static final class Live {
+        int count;
+        java.util.Set<Path> folders = java.util.Set.of();
+    }
+
+    /** Sandboxes with a running process, and the writable folders they were given. */
+    private final Map<String, Live> live = new java.util.HashMap<>();
+
+    private static java.util.Set<Path> normal(List<Path> paths) {
+        java.util.Set<Path> out = new java.util.HashSet<>();
+        for (Path p : paths) out.add(p.toAbsolutePath().normalize());
+        return out;
+    }
+
+    private void track(LaunchSpec spec, WinProc proc) {
+        synchronized (live) {
+            Live l = live.computeIfAbsent(spec.sandboxName(), k -> new Live());
+            if (l.count++ == 0) l.folders = normal(spec.readWrite());
+        }
+        proc.onClosed = () -> {
+            synchronized (live) {
+                Live l = live.get(spec.sandboxName());
+                if (l != null && --l.count == 0) live.remove(spec.sandboxName());
+            }
+        };
+    }
+
     @Override public Proc launch(LaunchSpec realSpec) throws WorkbenchException, IOException {
         realSpec.check();
         // Windows points an AppContainer's temp folder at %LOCALAPPDATA%\\Packages\\<name>\\AC\\Temp. LOCALAPPDATA is inside
         // the sandbox's own home, so make that folder exist (Java and Gradle refuse to start without it).
         Path acTemp = realSpec.home().resolve("AppData").resolve("Local").resolve("Packages").resolve(realSpec.sandboxName()).resolve("AC").resolve("Temp");
         dev.valeria.vcc.workbench.sandbox.Links.requireNone(realSpec.home(), acTemp);
-        java.nio.file.Files.createDirectories(acTemp);
+        boolean busy; // another process already runs in this sandbox (the join relay beside its server)
+        synchronized (live) {
+            busy = live.containsKey(realSpec.sandboxName());
+            if (busy && !live.get(realSpec.sandboxName()).folders.containsAll(normal(realSpec.readWrite()))) {
+                throw new WorkbenchException("Sandbox " + realSpec.sandboxName() + " is running, so no new writable folder can be added to it.");
+            }
+        }
+        // While sandboxed code runs it could swap folders under us, so nothing is created or granted in its folders then.
+        if (!busy) java.nio.file.Files.createDirectories(acTemp);
         for (Path p : realSpec.readWrite()) {
             if (!p.toAbsolutePath().normalize().startsWith(workspace)) throw new WorkbenchException(p + " is outside the workspace; sandboxes only write inside it.");
         }
@@ -113,14 +144,15 @@ public final class WinSandboxLauncher implements Launcher {
             MemorySegment sid = containerSid(a, spec.sandboxName());
             try {
                 String sidString = sidString(a, st, sid);
-                for (Path p : spec.readWrite()) grants.ensure(sidString, p, true);
+                if (!busy) for (Path p : spec.readWrite()) grants.ensure(sidString, p, true);
                 for (Path p : spec.readOnly()) grants.ensure(sidString, p, false);
                 String capSid = parentListSid();
-                for (Path p : spec.readWrite()) grants.ensureParents(capSid, sidString, p);
+                if (!busy) for (Path p : spec.readWrite()) grants.ensureParents(capSid, sidString, p);
                 for (Path p : spec.readOnly()) grants.ensureParents(capSid, sidString, p);
                 Path storage = containerFolder(a, sidString);
                 WinProc proc = (WinProc) start(a, st, sid, spec, cmdline, block);
                 proc.storage = storage;
+                track(spec, proc);
                 return proc;
             } finally {
                 FreeSid.invoke(sid);
