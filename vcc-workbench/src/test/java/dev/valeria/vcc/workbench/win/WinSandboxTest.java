@@ -465,12 +465,6 @@ public class WinSandboxTest {
         l2.release("vcc.probe.r");
     }
 
-    private static String sidOf(String box) throws Throwable {
-        java.lang.reflect.Method m = WinSandboxLauncher.class.getDeclaredMethod("boxSidString", String.class);
-        m.setAccessible(true);
-        return (String) m.invoke(null, box);
-    }
-
     @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {
         String before = ParentAcl.read(Path.of(System.getProperty("user.home")));
         String plan = ParentListSetup.run("plan", ws, base.resolve("grants-plan.txt"), false);
