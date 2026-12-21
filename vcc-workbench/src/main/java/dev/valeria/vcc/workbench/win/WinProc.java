@@ -30,6 +30,12 @@ final class WinProc implements Proc {
     private final MemorySegment job;
     private final MemorySegment process;
     private final MemorySegment outRead;
+    /**
+     * Held by the reader for the whole ReadFile call. close() closes outRead only while holding it, so the reader can
+     * never call ReadFile on a handle number that was closed and reused for something else.
+     */
+    private volatile boolean outReadClosed;
+    private final java.util.concurrent.locks.ReentrantLock readerLock = new java.util.concurrent.locks.ReentrantLock();
     private MemorySegment inWrite;
     private final long pid;
     private final String enforcement;
@@ -68,23 +74,26 @@ final class WinProc implements Proc {
                 if (len == 0) return 0;
                 if (closed) return -1;
                 while (true) {
-                    if (closed) return -1;
-                    int ok;
+                    int ok, got = 0, err = 0;
+                    readerLock.lock();
                     try {
+                        if (outReadClosed) return -1;
                         ok = (int) ReadFile.invoke(rstate, outRead, rbuf, Math.min(len, BUF), rcount, MemorySegment.NULL);
+                        if (ok == 0) err = lastError(rstate);
+                        if (ok != 0) {
+                            got = rcount.get(JAVA_INT, 0);
+                            if (got > 0) MemorySegment.copy(rbuf, JAVA_BYTE, 0, b, off, got); // still under the lock: close() can't free rbuf meanwhile
+                        }
                     } catch (Throwable t) {
                         throw new IOException(t);
+                    } finally {
+                        readerLock.unlock();
                     }
                     if (ok == 0) {
-                        int e = lastError(rstate);
-                        if (e == ERROR_BROKEN_PIPE) return -1; // every writer ended
-                        throw new IOException(fail("ReadFile", e).getMessage());
+                        if (err == ERROR_BROKEN_PIPE) return -1; // every writer ended
+                        throw new IOException(fail("ReadFile", err).getMessage());
                     }
-                    int got = rcount.get(JAVA_INT, 0);
-                    if (got > 0) {
-                        MemorySegment.copy(rbuf, JAVA_BYTE, 0, b, off, got);
-                        return got;
-                    }
+                    if (got > 0) return got;
                 }
             }
         };
@@ -252,11 +261,26 @@ final class WinProc implements Proc {
             closed = true;
             closeQuietly(job); // KILL_ON_JOB_CLOSE: anything still in the job ends here
             closeQuietly(process);
-            closeQuietly(outRead);
             closeQuietly(inWrite);
             inWrite = MemorySegment.NULL;
         } finally {
             handles.writeLock().unlock();
+        }
+        // The job is dead, so every writer of the pipe is gone and a reader inside ReadFile gets ERROR_BROKEN_PIPE and
+        // lets go. If it still hasn't after 10 s, leave the handle open (a small leak) rather than close it under it.
+        try {
+            if (readerLock.tryLock(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                try {
+                    if (!outReadClosed) {
+                        outReadClosed = true;
+                        closeQuietly(outRead);
+                    }
+                } finally {
+                    readerLock.unlock();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         try {
             arena.close();
