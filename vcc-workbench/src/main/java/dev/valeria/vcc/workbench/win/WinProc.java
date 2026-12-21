@@ -82,7 +82,7 @@ final class WinProc implements Proc {
 
             @Override public void write(byte[] b, int off, int len) throws IOException {
                 synchronized (lock) {
-                    if (closed || isNull(inWrite)) throw new IOException("The process's input is closed.");
+                    if (closed || isNull(WinProc.this.inWrite)) throw new IOException("The process's input is closed.");
                     try (Arena a = Arena.ofConfined()) {
                         MemorySegment buf = a.allocate(Math.max(1, len));
                         MemorySegment.copy(b, off, buf, JAVA_BYTE, 0, len);
@@ -90,7 +90,7 @@ final class WinProc implements Proc {
                         MemorySegment st = a.allocate(CAPTURE);
                         int done = 0;
                         while (done < len) {
-                            int ok = (int) WriteFile.invoke(st, inWrite, buf.asSlice(done), len - done, n, MemorySegment.NULL);
+                            int ok = (int) WriteFile.invoke(st, WinProc.this.inWrite, buf.asSlice(done), len - done, n, MemorySegment.NULL);
                             if (ok == 0) throw new IOException(fail("WriteFile", lastError(st)).getMessage());
                             done += n.get(JAVA_INT, 0);
                         }
@@ -104,8 +104,8 @@ final class WinProc implements Proc {
 
             @Override public void close() {
                 synchronized (lock) {
-                    closeQuietly(inWrite);
-                    inWrite = MemorySegment.NULL;
+                    closeQuietly(WinProc.this.inWrite);
+                    WinProc.this.inWrite = MemorySegment.NULL;
                 }
             }
         };
