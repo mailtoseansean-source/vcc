@@ -95,10 +95,12 @@ public final class SandboxProbe {
                     for (Process p : ps) p.destroyForcibly();
                 }
                 case "detach", "detach-exit" -> {
-                    Process p = new ProcessBuilder(cmd(), "/d", "/c", "for /l %i in (1,1,2000000000) do @rem").start();
-                    out("child", "PID " + p.pid());
+                    // A truly detached child: no console, its own process group, not a Java-managed Process.
+                    long pid = startDetached(cmd() + " /d /c for /l %i in (1,1,2000000000) do @rem");
+                    out("child", "PID " + pid);
                     if (action.equals("detach")) Thread.sleep(120_000);
                 }
+                case "resolve" -> out(action, "OK " + java.net.InetAddress.getByName(a[1]).getHostAddress());
                 case "breakaway" -> breakaway();
                 case "listen" -> {
                     try (ServerSocket ss = new ServerSocket()) {
@@ -120,6 +122,22 @@ public final class SandboxProbe {
 
     private static String cmd() {
         return System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\cmd.exe";
+    }
+
+    private static long startDetached(String commandLine) throws Throwable {
+        try (Arena ar = Arena.ofConfined()) {
+            MemorySegment st = ar.allocate(CAPTURE);
+            MemorySegment si = ar.allocate(104, 8);
+            si.set(JAVA_INT, 0, 104);
+            MemorySegment pi = ar.allocate(PROCESS_INFORMATION_SIZE, 8);
+            int detached = 0x00000008, newGroup = 0x00000200;
+            int ok = (int) CreateProcessW.invoke(st, MemorySegment.NULL, wstr(ar, commandLine), MemorySegment.NULL, MemorySegment.NULL,
+                    0, detached | newGroup, MemorySegment.NULL, MemorySegment.NULL, si, pi);
+            if (ok == 0) throw new IllegalStateException("CreateProcessW failed: " + lastError(st));
+            closeQuietly(pi.get(java.lang.foreign.ValueLayout.ADDRESS, 0));
+            closeQuietly(pi.get(java.lang.foreign.ValueLayout.ADDRESS, 8));
+            return Integer.toUnsignedLong(pi.get(JAVA_INT, 16));
+        }
     }
 
     /** Tries to start a process outside the job. The job doesn't allow breakaway, so Windows must refuse. */

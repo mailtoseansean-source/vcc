@@ -72,8 +72,10 @@ public class WinSandboxTest {
         try (Proc p = start(network, limits, jvm, args)) {
             String out = new String(p.output().readAllBytes(), StandardCharsets.UTF_8);
             assertTrue("probe ended", p.waitFor(Duration.ofSeconds(60)));
-            System.out.println("PROBE RUN " + String.join(" ", args) + " (exit " + p.exitCode() + ")\n" + out + "  enforced: " + p.enforcement() + "\n  " + p.stats());
-            return out + "\nEXIT " + p.exitCode();
+            String stats = p.stats();
+            System.out.println("PROBE RUN " + String.join(" ", args) + " (exit " + p.exitCode() + ")\n" + out + "  enforced: " + p.enforcement() + "\n  " + stats);
+            p.close();
+            return out + "\nEXIT " + p.exitCode() + "\nSTATS " + p.stats();
         }
     }
 
@@ -152,13 +154,17 @@ public class WinSandboxTest {
         assertEquals(0, new ProcessBuilder("reg", "add", "HKCU\\Software\\VccProbeCanary", "/v", "probe", "/d", "registry-canary-value", "/f")
                 .redirectErrorStream(true).start().waitFor());
         String reg = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\reg.exe";
+        String control = run(false, new Limits(1024, 100, 8), List.of(), "exec", reg, "query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "/v", "ProductName");
+        assertTrue("control: reg.exe runs and reads an allowed key: " + control, control.contains("PROBE exec EXIT 0"));
         String out = run(false, new Limits(1024, 100, 8), List.of(), "exec", reg, "query", "HKCU\\Software\\VccProbeCanary");
+        assertTrue(out, out.contains("PROBE exec EXIT") && !out.contains("PROBE exec EXIT 0"));
         assertFalse(out, out.contains("registry-canary-value"));
     }
 
     // ---- network ----
 
     @Test public void offlineSandboxCannotConnectOut() throws Exception {
+        assertTrue(run("resolve", "example.com").contains("PROBE resolve DENIED"));
         assertTrue(run("connect", "example.com", "443").contains("PROBE connect DENIED"));
         assertTrue(run("connect", "1.1.1.1", "443").contains("PROBE connect DENIED"));
     }
@@ -168,6 +174,10 @@ public class WinSandboxTest {
     @Test public void memoryLimitStopsAJobThatAsksForMore() throws Exception {
         String out = run(false, new Limits(512, 100, 8), List.of("-Xmx3g"), "alloc", "1536");
         assertFalse(out, out.contains("PROBE alloc OK"));
+        assertTrue("stopped by memory, not something else: " + out, out.contains("OutOfMemoryError") || out.contains("memory") || out.contains("Could not reserve"));
+        Matcher m = Pattern.compile("peak memory (\\d+) MB").matcher(out);
+        assertTrue(out, m.find());
+        assertTrue("peak " + m.group(1) + " MB over the 512 MB limit", Integer.parseInt(m.group(1)) <= 512);
     }
 
     @Test public void cpuHardCapHolds() throws Exception {
@@ -191,7 +201,7 @@ public class WinSandboxTest {
     // ---- escape ----
 
     @Test public void breakawayIsRefused() throws Exception {
-        assertTrue(run("breakaway").contains("PROBE breakaway DENIED"));
+        assertTrue(run("breakaway").contains("PROBE breakaway DENIED error 5"));
     }
 
     @Test public void killEndsADetachedChild() throws Exception {
@@ -224,6 +234,28 @@ public class WinSandboxTest {
     private static void assertGone(long pid) throws InterruptedException {
         for (int i = 0; i < 50 && ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false); i++) Thread.sleep(100);
         assertFalse("child " + pid + " survived", ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    @Test public void cannotScheduleATaskOutsideTheSandbox() throws Exception {
+        String schtasks = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\schtasks.exe";
+        String out = run(false, new Limits(1024, 100, 8), List.of(), "exec", schtasks, "/create", "/tn", "VccProbeEscape", "/tr", "cmd.exe /c exit", "/sc", "once", "/st", "23:59", "/f");
+        new ProcessBuilder("schtasks", "/delete", "/tn", "VccProbeEscape", "/f").start().waitFor(); // in case it ever worked
+        assertFalse(out, out.contains("PROBE exec EXIT 0"));
+    }
+
+    @Test public void aJunctionCannotReachDocuments() throws Exception {
+        Path docs = Path.of(System.getProperty("user.home"), "Documents");
+        assumeTrue(Files.isDirectory(docs));
+        Path link = projA.resolve("docs-link-" + UUID.randomUUID());
+        String cmd = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\cmd.exe";
+        String made = run(false, new Limits(1024, 100, 8), List.of(), "exec", cmd, "/d", "/c", "mklink /J " + link + " " + docs);
+        System.out.println("JUNCTION from sandbox: " + made.lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse(made));
+        String name = "via-junction-" + UUID.randomUUID() + ".txt";
+        if (Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            assertTrue(run("write", link.resolve(name).toString()).contains("PROBE write DENIED"));
+            Files.delete(link);
+        }
+        assertFalse(Files.exists(docs.resolve(name)));
     }
 
     // ---- fail closed ----

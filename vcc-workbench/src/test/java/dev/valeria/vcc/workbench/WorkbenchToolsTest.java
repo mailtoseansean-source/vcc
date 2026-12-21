@@ -172,6 +172,42 @@ public class WorkbenchToolsTest {
         assertTrue(call("workbench_status", "{}").contains("Isolation: NONE"));
     }
 
+    @Test public void buildsAreOfflineByDefaultWithTheirOwnGradleHome() throws Exception {
+        fakeProject("hello");
+        int before = asked.size();
+        String out = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertTrue(out, out.contains("--offline"));
+        assertTrue(Files.isDirectory(root.resolve(".gradle-home/vcc.build.mods.hello")));
+        assertEquals(before + 1, asked.size()); // only the build-scripts window
+    }
+
+    @Test public void internetBuildsNeedTheirOwnAllow() throws Exception {
+        fakeProject("hello");
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        int before = asked.size();
+        String out = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}");
+        assertFalse(out, out.contains("--offline"));
+        assertTrue(asked.get(before).startsWith("Allow internet for this build?"));
+        answer = false;
+        assertTrue(call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}").startsWith("ERROR"));
+    }
+
+    @Test public void sandboxNamesDontCollide() throws Exception {
+        assertEquals("hello", WorkbenchTools.sandboxPart("hello"));
+        assertNotEquals(WorkbenchTools.sandboxPart("Hello_X"), WorkbenchTools.sandboxPart("hello-x"));
+        assertNotEquals(WorkbenchTools.sandboxPart("Hello"), WorkbenchTools.sandboxPart("hello"));
+    }
+
+    @Test public void serverInstallRefusesALinkedPluginsFolder() throws Exception {
+        readyServer();
+        Path built = Files.createDirectories(root.resolve("builds/myplugin/1.0-20261221-080000"));
+        Files.writeString(built.resolve("myplugin-1.0.jar"), "jar");
+        Path elsewhere = tmp.newFolder("elsewhere").toPath();
+        Files.createSymbolicLink(root.resolve("test-servers/test1/plugins"), elsewhere);
+        assertTrue(call("server_install", "{\"name\":\"test1\",\"build\":\"myplugin/1.0-20261221-080000/myplugin-1.0.jar\"}").contains("link"));
+        assertFalse(Files.exists(elsewhere.resolve("myplugin-1.0.jar")));
+    }
+
     @Test public void eulaNeedsSeansAllowAndLinksTheEula() throws Exception {
         call("paper_download", "{\"version\":\"1.21.11\"}");
         call("server_create", "{\"name\":\"test1\",\"jar\":\"paper-1.21.11-41.jar\"}");

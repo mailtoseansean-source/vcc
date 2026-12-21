@@ -105,14 +105,21 @@ public final class JobRunner implements AutoCloseable {
         Files.createDirectories(jobsDir);
         Path logFile = jobsDir.resolve(id + ".log");
         Proc p = launcher.launch(spec); // fails closed: throws if any limit or restriction can't be applied
-        java.io.Writer in = null;
-        if (console) in = new java.io.OutputStreamWriter(p.input(), StandardCharsets.UTF_8);
-        else p.input().close(); // build jobs get no console input
-        Job job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
-        jobs.put(id, job);
-        Thread pump = new Thread(() -> pump(job), "vcc-workbench-" + id);
-        pump.setDaemon(true);
-        pump.start();
+        Job job;
+        try {
+            java.io.Writer in = null;
+            if (console) in = new java.io.OutputStreamWriter(p.input(), StandardCharsets.UTF_8);
+            else p.input().close(); // build jobs get no console input
+            job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
+            jobs.put(id, job);
+            Thread pump = new Thread(() -> pump(job), "vcc-workbench-" + id);
+            pump.setDaemon(true);
+            pump.start();
+        } catch (RuntimeException | Error | IOException e) {
+            p.kill();
+            p.close();
+            throw e;
+        }
         JsonObject d = new JsonObject();
         d.addProperty("id", id);
         d.addProperty("command", String.join(" ", spec.command()));
@@ -126,6 +133,19 @@ public final class JobRunner implements AutoCloseable {
     }
 
     private void pump(Job job) {
+        try {
+            pumpOutput(job);
+        } finally {
+            // Whatever happened while reading, the job's handles are released and anything left in it ends.
+            try {
+                job.process().close();
+            } catch (IOException | RuntimeException ignored) {
+                // already closed
+            }
+        }
+    }
+
+    private void pumpOutput(Job job) {
         // Lines of at most Redactor.MAX_LINE characters, redacted before they touch the disk, up to maxLogBytes.
         try (java.io.Reader in = new InputStreamReader(job.process().output(), StandardCharsets.UTF_8);
              BufferedWriter out = Files.newBufferedWriter(job.log(), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
@@ -163,12 +183,6 @@ public final class JobRunner implements AutoCloseable {
         try {
             while (!job.process().waitFor(Duration.ofSeconds(1))) { /* output closed early; keep waiting for the exit */ }
             int code = job.process().exitCode();
-            // Ends anything the main process left behind in its job, then releases the handles.
-            try {
-                job.process().close();
-            } catch (IOException ignored) {
-                // nothing more to release
-            }
             if (!job.killing()) job.finish(code == 0 ? Job.State.DONE : Job.State.FAILED, code);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

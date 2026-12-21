@@ -60,7 +60,9 @@ public final class WinSandboxLauncher implements Launcher {
         Map<String, String> env = SandboxEnv.build(System.getenv(), spec.home(), spec.tmp(), spec.env());
         // Windows points an AppContainer's temp folder at %LOCALAPPDATA%\\Packages\\<name>\\AC\\Temp. LOCALAPPDATA is inside
         // the sandbox's own home, so make that folder exist (Java and Gradle refuse to start without it).
-        java.nio.file.Files.createDirectories(Path.of(env.get("LOCALAPPDATA"), "Packages", spec.sandboxName(), "AC", "Temp"));
+        Path acTemp = Path.of(env.get("LOCALAPPDATA"), "Packages", spec.sandboxName(), "AC", "Temp");
+        dev.valeria.vcc.workbench.sandbox.Links.requireNone(spec.home(), acTemp);
+        java.nio.file.Files.createDirectories(acTemp);
         String block = SandboxEnv.block(env);
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
@@ -142,20 +144,17 @@ public final class WinSandboxLauncher implements Launcher {
         try {
             applyLimits(a, st, job, spec.limits());
 
-            MemorySegment sa = a.allocate(SECURITY_ATTRIBUTES_SIZE, 8);
-            sa.set(JAVA_INT, 0, (int) SECURITY_ATTRIBUTES_SIZE);
-            sa.set(JAVA_INT, 16, 1); // inheritable; only the child's ends are put in its handle list
+            // Not inheritable at creation; the child's two ends become inheritable only inside LaunchLock, right
+            // before CreateProcessW, so no other process the helper starts can pick them up.
             MemorySegment r = a.allocate(ADDRESS), w = a.allocate(ADDRESS);
-            check(st, "CreatePipe", (int) CreatePipe.invoke(st, r, w, sa, 0));
+            check(st, "CreatePipe", (int) CreatePipe.invoke(st, r, w, MemorySegment.NULL, 0));
             MemorySegment outRead = r.get(ADDRESS, 0), outWrite = w.get(ADDRESS, 0);
             cleanup.add(outRead);
             cleanup.add(outWrite);
-            check(st, "SetHandleInformation", (int) SetHandleInformation.invoke(st, outRead, HANDLE_FLAG_INHERIT, 0));
-            check(st, "CreatePipe", (int) CreatePipe.invoke(st, r, w, sa, 0));
+            check(st, "CreatePipe", (int) CreatePipe.invoke(st, r, w, MemorySegment.NULL, 0));
             MemorySegment inRead = r.get(ADDRESS, 0), inWrite = w.get(ADDRESS, 0);
             cleanup.add(inRead);
             cleanup.add(inWrite);
-            check(st, "SetHandleInformation", (int) SetHandleInformation.invoke(st, inWrite, HANDLE_FLAG_INHERIT, 0));
 
             MemorySegment size = a.allocate(JAVA_LONG);
             int ignored = (int) InitializeProcThreadAttributeList.invoke(st, MemorySegment.NULL, 2, 0, size); // asks for the size
@@ -198,35 +197,44 @@ public final class WinSandboxLauncher implements Launcher {
                 si.set(ADDRESS, SI_ATTRLIST, attrs);
                 MemorySegment pi = a.allocate(PROCESS_INFORMATION_SIZE, 8);
                 int flags = CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
-                int ok = (int) CreateProcessW.invoke(st, MemorySegment.NULL, wstr(a, cmdline), MemorySegment.NULL, MemorySegment.NULL,
-                        1, flags, wstr(a, envBlock), wstr(a, spec.dir().toString()), si, pi);
-                if (ok == 0) throw fail("CreateProcessW (in the AppContainer)", lastError(st));
-                process = pi.get(ADDRESS, 0);
-                MemorySegment thread = pi.get(ADDRESS, 8);
-                long pid = Integer.toUnsignedLong(pi.get(JAVA_INT, 16));
-                try {
-                    // The child has its own copies now.
+                MemorySegment cmdSeg = wstr(a, cmdline), envSeg = wstr(a, envBlock), dirSeg = wstr(a, spec.dir().toString());
+                int ok;
+                int createError;
+                synchronized (dev.valeria.vcc.workbench.sandbox.LaunchLock.LOCK) {
+                    check(st, "SetHandleInformation", (int) SetHandleInformation.invoke(st, inRead, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
+                    check(st, "SetHandleInformation", (int) SetHandleInformation.invoke(st, outWrite, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
+                    ok = (int) CreateProcessW.invoke(st, MemorySegment.NULL, cmdSeg, MemorySegment.NULL, MemorySegment.NULL,
+                            1, flags, envSeg, dirSeg, si, pi);
+                    createError = ok == 0 ? lastError(st) : 0;
+                    // The child has its own copies now (or failed); the helper's copies go either way.
                     closeQuietly(inRead);
                     closeQuietly(outWrite);
                     cleanup.remove(inRead);
                     cleanup.remove(outWrite);
+                }
+                if (ok == 0) throw fail("CreateProcessW (in the AppContainer)", createError);
+                process = pi.get(ADDRESS, 0);
+                MemorySegment thread = pi.get(ADDRESS, 8);
+                long pid = Integer.toUnsignedLong(pi.get(JAVA_INT, 16));
+                try {
 
                     check(st, "AssignProcessToJobObject", (int) AssignProcessToJobObject.invoke(st, job, process));
                     MemorySegment in = a.allocate(JAVA_INT);
                     check(st, "IsProcessInJob", (int) IsProcessInJob.invoke(st, process, job, in));
                     if (in.get(JAVA_INT, 0) == 0) throw new WinError("The process isn't in its job after assigning it", 0);
+                    verifyToken(a, st, process, sidString(a, st, sid), wanted);
                     int prev = (int) ResumeThread.invoke(st, thread);
                     if (prev == -1) throw fail("ResumeThread", lastError(st));
                 } finally {
                     closeQuietly(thread);
                 }
-                started = true;
                 String enforced = "AppContainer " + spec.sandboxName() + " (files: only its granted folders, plus listing names in their parent folders; network: "
                         + (spec.network() ? "outbound internet" : "none") + "; registry: its own) + Job Object (memory "
                         + spec.limits().memoryMb() + " MB hard, CPU " + spec.limits().cpuPercent() + "% hard cap, max "
                         + spec.limits().maxProcesses() + " processes, no breakaway, kill on close)";
                 WinProc proc = new WinProc(job, process, outRead, inWrite, pid, enforced);
                 proc.watchMainExit();
+                started = true; // from here the WinProc owns the job, the process and the pipes
                 return proc;
             } finally {
                 DeleteProcThreadAttributeList.invoke(st, attrs);
@@ -237,11 +245,46 @@ public final class WinSandboxLauncher implements Launcher {
         } finally {
             if (!started) {
                 if (!isNull(process)) {
-                    int ignored = (int) TerminateProcess.invoke(st, process, 1);
+                    int ignored = (int) TerminateJobObject.invoke(st, job, 1);
+                    int killed = (int) TerminateProcess.invoke(st, process, 1);
+                    int waited = (int) WaitForSingleObject.invoke(st, process, 5000);
+                    if (killed == 0 && waited != WAIT_OBJECT_0) {
+                        System.err.println("[vcc-workbench] WARNING: a sandbox process that never ran could not be ended.");
+                    }
                     closeQuietly(process);
                 }
                 for (MemorySegment h : cleanup) closeQuietly(h); // closing the job ends anything in it
             }
+        }
+    }
+
+    /**
+     * Before the process runs a single instruction: its token must be an AppContainer token for exactly this
+     * sandbox, with exactly the capabilities asked for. Anything else and nothing starts.
+     */
+    private static void verifyToken(Arena a, MemorySegment st, MemorySegment process, String expectedSid, List<String> wantedCaps) throws Throwable {
+        MemorySegment ph = a.allocate(ADDRESS);
+        check(st, "OpenProcessToken", (int) OpenProcessToken.invoke(st, process, TOKEN_QUERY, ph));
+        MemorySegment token = ph.get(ADDRESS, 0);
+        try {
+            MemorySegment isAc = a.allocate(JAVA_INT);
+            MemorySegment len = a.allocate(JAVA_INT);
+            check(st, "GetTokenInformation(IsAppContainer)", (int) GetTokenInformation.invoke(st, token, TokenIsAppContainer, isAc, 4, len));
+            if (isAc.get(JAVA_INT, 0) == 0) throw new WinError("The process token isn't an AppContainer token", 0);
+            MemorySegment buf = a.allocate(4096, 8);
+            check(st, "GetTokenInformation(AppContainerSid)", (int) GetTokenInformation.invoke(st, token, TokenAppContainerSid, buf, 4096, len));
+            String got = sidString(a, st, buf.get(ADDRESS, 0));
+            if (!got.equalsIgnoreCase(expectedSid)) throw new WinError("The process runs in the wrong AppContainer (" + got + ")", 0);
+            MemorySegment caps = a.allocate(16384, 8);
+            check(st, "GetTokenInformation(Capabilities)", (int) GetTokenInformation.invoke(st, token, TokenCapabilities, caps, 16384, len));
+            int n = caps.get(JAVA_INT, 0);
+            java.util.Set<String> have = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (int i = 0; i < n; i++) have.add(sidString(a, st, caps.get(ADDRESS, 8 + SID_AND_ATTRIBUTES_SIZE * i)));
+            java.util.Set<String> want = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            want.addAll(wantedCaps);
+            if (!have.equals(want)) throw new WinError("The process has capabilities " + have + ", expected " + want, 0);
+        } finally {
+            closeQuietly(token);
         }
     }
 
@@ -275,6 +318,9 @@ public final class WinSandboxLauncher implements Launcher {
         if ((cpuBack.get(JAVA_INT, 0) & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP) == 0 || cpuBack.get(JAVA_INT, 4) != l.cpuPercent() * 100) {
             throw new WinError("Windows didn't apply the CPU cap as set", 0);
         }
+        MemorySegment uiBack = a.allocate(4, 4);
+        check(st, "QueryInformationJobObject(UI)", (int) QueryInformationJobObject.invoke(st, job, JobObjectBasicUIRestrictions, uiBack, 4, MemorySegment.NULL));
+        if ((uiBack.get(JAVA_INT, 0) & JOB_OBJECT_UILIMIT_ALL) != JOB_OBJECT_UILIMIT_ALL) throw new WinError("Windows didn't apply the UI restrictions as set", 0);
     }
 
     private static void check(MemorySegment st, String call, int ok) throws WinError {

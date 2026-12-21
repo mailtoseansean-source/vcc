@@ -65,12 +65,13 @@ final class SelfTest {
                 Path.of(System.getenv().getOrDefault("APPDATA", userHome), "vcc-selftest-" + UUID.randomUUID() + ".txt").toString());
         envCheck();
         registryCheck();
-        check("blocked: internet while offline", "PROBE connect DENIED", false, limits(), List.of(), "connect", "example.com", "443");
+        check("blocked: looking up a website name while offline", "PROBE resolve DENIED", false, limits(), List.of(), "resolve", "example.com");
+        check("blocked: connecting out while offline", "PROBE connect DENIED", false, limits(), List.of(), "connect", "1.1.1.1", "443");
         check("control: internet when allowed", "PROBE connect OK", true, limits(), List.of(), "connect", "example.com", "443");
         memoryCheck();
         cpuCheck();
         processCheck();
-        check("blocked: starting a process outside the job", "PROBE breakaway DENIED", false, limits(), List.of(), "breakaway");
+        check("blocked: starting a process outside the job", "PROBE breakaway DENIED error 5", false, limits(), List.of(), "breakaway");
         detachedCheck();
         try {
             Files.deleteIfExists(docTarget);
@@ -147,8 +148,10 @@ final class SelfTest {
         try {
             new ProcessBuilder("reg", "add", key, "/v", "probe", "/d", "registry-canary-value", "/f").redirectErrorStream(true).start().waitFor();
             String reg = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\reg.exe";
+            String control = output(false, limits(), List.of(), "exec", reg, "query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "/v", "ProductName");
+            record(control.contains("PROBE exec EXIT 0"), "control: reg.exe runs and reads a system key", control.lines().filter(s -> s.startsWith("PROBE")).findFirst().orElse(control.strip()));
             String out = output(false, limits(), List.of(), "exec", reg, "query", key);
-            record(!out.contains("registry-canary-value") && out.contains("PROBE exec"), "blocked: your registry (HKCU)",
+            record(!out.contains("registry-canary-value") && out.contains("PROBE exec EXIT") && !out.contains("PROBE exec EXIT 0"), "blocked: your registry (HKCU)",
                     out.lines().filter(s -> s.startsWith("PROBE")).findFirst().orElse(out.strip()));
         } catch (Exception e) {
             record(false, "registry", e.getMessage());

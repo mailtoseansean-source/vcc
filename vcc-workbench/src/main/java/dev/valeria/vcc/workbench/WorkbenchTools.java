@@ -98,7 +98,8 @@ public final class WorkbenchTools {
         r.register(def("workspace_init", "Creates any missing standard folders in the VCC workspace. Never deletes or overwrites.", "{}", false, false), a -> init());
         r.register(def("java_info", "The Java 21 the workbench uses for builds and test servers, and other JDKs it found.", "{}", true, false), a -> javaInfo());
         r.register(def("gradle_run", "Runs Gradle tasks in a project under plugins/, mods/ or source/ with Java 21. New or changed build scripts need Sean's Allow on his PC. Returns within about 50 s; long builds give a job id for job_status. Jars go to builds/, test reports to test-results/.",
-                "{\"project\":{\"type\":\"string\",\"description\":\"Project folder name\"},\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Gradle tasks, e.g. [\\\"build\\\"]\"},\"flags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional: --stacktrace, --info, --offline, --console=plain, --no-daemon, --refresh-dependencies\"}}",
+                "{\"project\":{\"type\":\"string\",\"description\":\"Project folder name\"},\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Gradle tasks, e.g. [\\\"build\\\"]\"},\"flags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional: --stacktrace, --info, --offline, --console=plain, --no-daemon, --refresh-dependencies\"},"
+                        + "\"internet\":{\"type\":\"boolean\",\"description\":\"Default false: the build runs offline (--offline, no network). True asks Sean to allow internet for this one build: needed the first time and when dependencies change.\"}}",
                 false, false, "project", "tasks"), this::gradleRun);
         r.register(def("job_status", "Waits up to 45 s for a job and reports its state, the end of its output and where its outputs went.",
                 "{\"id\":{\"type\":\"string\"}}", true, false, "id"), this::jobStatus);
@@ -240,7 +241,15 @@ public final class WorkbenchTools {
                     + "), so the build is refused instead of using another Java.");
         }
         String rel = ws.root().relativize(project).toString().replace('\\', '/');
-        Path gradleHome = ws.root().resolve(".gradle-home");
+        boolean internet = a.has("internet") && a.get("internet").isJsonPrimitive() && a.get("internet").getAsBoolean();
+        String box;
+        try {
+            box = "vcc.build." + sandboxPart(project.getParent().getFileName().toString()) + "." + sandboxPart(name);
+        } catch (WorkbenchException e) {
+            return refuse("gradle_run", a, e.getMessage());
+        }
+        // Each project has its own Gradle home, so one build can't tamper with another build's cached jars or Gradle itself.
+        Path gradleHome = ws.root().resolve(".gradle-home").resolve(box);
         Files.createDirectories(gradleHome);
         Map<String, String> files = fingerprint(project, gradleHome);
         String hash = BuildFingerprint.hash(files);
@@ -265,17 +274,27 @@ public final class WorkbenchTools {
             }
             approvals.approve(key, hash, files);
         }
+        if (internet) {
+            boolean ok = ask.ask("Allow internet for this build?", "Claude wants to run Gradle in " + rel + " WITH internet access, for this one build.\n\n"
+                    + "Gradle needs it the first time (to download Gradle itself) and whenever dependencies change. "
+                    + "With internet on, the build scripts can send anything in this project folder to any website. "
+                    + "They still can't read your other files. The next build is offline again unless you allow it again.");
+            JsonObject d = obj("internet", "build:" + rel);
+            d.addProperty("allowed", ok);
+            log.event("approval", d);
+            if (!ok) return refuse("gradle_run", a, "Sean didn't allow internet for this build. Run it offline instead.");
+        }
         List<String> cmd = new ArrayList<>();
         cmd.add(project.resolve(Workspace.wrapperName()).toString());
         cmd.addAll(tasks);
         cmd.addAll(flags);
+        if (!internet && !flags.contains("--offline")) cmd.add("--offline");
         cmd.add(GRADLE_HEAP);
         if (!flags.contains("--console=plain")) cmd.add("--console=plain");
         // A daemon would outlive the job, escaping its time limit and the emergency stop.
         if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
         Job job;
         try {
-            String box = "vcc.build." + sandboxPart(project.getParent().getFileName().toString()) + "." + sandboxPart(name);
             Path[] own = sandboxFolders(box);
             job = runner.start("gradle", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, project, Map.of(
                     "JAVA_HOME", java.get().toString(),
@@ -285,7 +304,7 @@ public final class WorkbenchTools {
                     // but the job's hard memory limit still holds. user.home points into the sandbox.
                     "JAVA_TOOL_OPTIONS", JVM_CAP + " -Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
                     dev.valeria.vcc.workbench.sandbox.Limits.BUILD, box, List.of(project, gradleHome, own[0], own[1]),
-                    List.of(java.get()), true, own[0], own[1]), BUILD_LIMIT);
+                    List.of(java.get()), internet, own[0], own[1]), BUILD_LIMIT);
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
@@ -369,6 +388,11 @@ public final class WorkbenchTools {
         d.addProperty("allowed", ok);
         log.event("approval", d);
         if (!ok) return refuse("server_accept_eula", a, "Sean didn't accept the EULA, so the server can't start.");
+        try {
+            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), dir.resolve("eula.txt"));
+        } catch (WorkbenchException e) {
+            return refuse("server_accept_eula", a, e.getMessage());
+        }
         TestServers.acceptEula(dir);
         return ToolResult.text("EULA accepted for " + str(a, "name") + ". Next: server_start.");
     }
@@ -382,8 +406,9 @@ public final class WorkbenchTools {
             Path jar = ws.resolve("builds/" + rel);
             if (!jar.startsWith(ws.resolve("builds")) || rel.contains("..")) throw new WorkbenchException("Only jars filed under builds/ can be installed.");
             if (!Files.isRegularFile(jar)) throw new WorkbenchException("There's no builds/" + rel + ".");
-            Path plugins = Files.createDirectories(dir.resolve("plugins"));
-            Path target = plugins.resolve(jar.getFileName().toString());
+            Path target = dir.resolve("plugins").resolve(jar.getFileName().toString());
+            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), target);
+            Files.createDirectories(target.getParent());
             Files.copy(jar, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             String note = servers.containsKey(str(a, "name")) && servers.get(str(a, "name")).state() == Job.State.RUNNING
                     ? " Restart the server (server_stop, server_start) to load it." : "";
@@ -428,6 +453,11 @@ public final class WorkbenchTools {
             d.addProperty("allowed", ok);
             log.event("approval", d);
             if (!ok) return refuse("server_start", a, "Sean didn't allow internet for this session. Start it without internet instead.");
+        }
+        try {
+            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), dir.resolve("server.properties"));
+        } catch (WorkbenchException e) {
+            return refuse("server_start", a, e.getMessage());
         }
         TestServers.setOnlineMode(dir, internet);
         Job job;
@@ -485,9 +515,11 @@ public final class WorkbenchTools {
     /** A project or server name as part of a sandbox name: lower case letters, digits and '-'. */
     static String sandboxPart(String name) throws WorkbenchException {
         String p = name.toLowerCase(java.util.Locale.ROOT).replace('_', '-');
-        if (!p.matches("[a-z0-9][a-z0-9-]{0,30}")) {
-            throw new WorkbenchException("\"" + name + "\" can't be used as a sandbox name: use up to 31 letters, digits, '-' or '_'.");
+        if (!p.matches("[a-z0-9][a-z0-9-]{0,24}")) {
+            throw new WorkbenchException("\"" + name + "\" can't be used as a sandbox name: use up to 25 letters, digits, '-' or '_'.");
         }
+        // Names that only differ in case or '_' vs '-' must not share a sandbox (and its folder grants).
+        if (!p.equals(name)) p = p + "-" + String.format("%04x", name.hashCode() & 0xffff);
         return p;
     }
 

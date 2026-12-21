@@ -48,8 +48,10 @@ public final class WindowApprovals implements Approvals {
             Files.createDirectories(asksDir);
             question = asksDir.resolve("ask-" + UUID.randomUUID() + ".txt");
             Files.writeString(question, title + "\n" + body, StandardCharsets.UTF_8);
-            p = new ProcessBuilder(launcher.apply(question)).redirectErrorStream(true)
+            synchronized (dev.valeria.vcc.workbench.sandbox.LaunchLock.LOCK) {
+                p = new ProcessBuilder(launcher.apply(question)).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            }
             if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) return false;
             return p.exitValue() == ApprovalWindow.ALLOW_EXIT_CODE;
         } catch (IOException | RuntimeException e) {

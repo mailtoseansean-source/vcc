@@ -66,6 +66,9 @@ final class Win32 {
     static final int JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x4;
     static final int JOB_OBJECT_UILIMIT_ALL = 0xFF;
 
+    static final int TOKEN_QUERY = 0x0008;
+    static final int TokenIsAppContainer = 29, TokenCapabilities = 30, TokenAppContainerSid = 31;
+
     // ---- struct sizes and offsets (x64) ----
     static final long SECURITY_ATTRIBUTES_SIZE = 24;     // nLength@0, lpSecurityDescriptor@8, bInheritHandle@16
     static final long STARTUPINFOEXW_SIZE = 112;         // STARTUPINFOW (104) + lpAttributeList@104
@@ -110,6 +113,8 @@ final class Win32 {
     static final MethodHandle ReadFile = k32("ReadFile", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle WriteFile = k32("WriteFile", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle LocalFree = k32("LocalFree", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    static final MethodHandle OpenProcessToken = adv("OpenProcessToken", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
+    static final MethodHandle GetTokenInformation = adv("GetTokenInformation", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
     static final MethodHandle ConvertStringSidToSidW = adv("ConvertStringSidToSidW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle ConvertSidToStringSidW = adv("ConvertSidToStringSidW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle FreeSid = LINKER.downcallHandle(ADVAPI32.find("FreeSid").orElseThrow(), FunctionDescriptor.of(ADDRESS, ADDRESS));

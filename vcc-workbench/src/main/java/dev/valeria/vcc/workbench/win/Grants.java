@@ -1,8 +1,11 @@
 package dev.valeria.vcc.workbench.win;
 
 import dev.valeria.vcc.workbench.WorkbenchException;
+import dev.valeria.vcc.workbench.sandbox.LaunchLock;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,69 +13,75 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Gives one AppContainer access to one folder by adding an inheritable ACE for its SID with icacls.
- * Everything not granted stays unreachable for the sandbox (Windows enforces this, not the helper).
- * Grants are remembered in ~/.vcc/workbench/grants.txt so big folders are not re-walked every launch.
+ * Gives one AppContainer access to one folder with icacls. Everything not granted stays unreachable for the
+ * sandbox (Windows enforces this, not the helper). Before every launch the folder's ACL is read again, so a grant
+ * that was removed (folder recreated, permissions reset) is put back instead of trusted from a cache.
+ *
+ * <p>Writable folders get two ACEs: modify for everything inside (inherit-only), and read + write but not DELETE
+ * on the folder itself, so a sandbox can't delete or replace the folder it was given.
  */
 final class Grants {
-    private final Path file;
     private final String systemRoot;
-    private final Set<String> done = ConcurrentHashMap.newKeySet();
 
-    Grants(Path file, String systemRoot) throws IOException {
-        this.file = file;
+    Grants(Path unusedCacheFile, String systemRoot) {
         this.systemRoot = systemRoot;
-        if (Files.exists(file)) done.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
     }
 
-    static List<String> grantCommand(String systemRoot, String sid, Path folder, boolean write) {
-        return List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/grant",
-                "*" + sid + ":(OI)(CI)" + (write ? "M" : "RX"), "/Q");
+    record Ace(Set<String> flags, Set<String> rights) {}
+
+    static final Ace INSIDE_WRITE = new Ace(Set.of("OI", "CI", "IO"), Set.of("M"));
+    static final Ace ROOT_WRITE = new Ace(Set.of(), Set.of("RX", "W"));
+    static final Ace READ_ONLY = new Ace(Set.of("OI", "CI"), Set.of("RX"));
+    static final Ace PARENT_LIST = new Ace(Set.of(), Set.of("RD", "RA", "X", "S"));
+
+    static String spec(Ace ace) {
+        StringBuilder b = new StringBuilder();
+        for (String f : List.of("OI", "CI", "IO")) if (ace.flags.contains(f)) b.append('(').append(f).append(')');
+        return b.append('(').append(String.join(",", new TreeSet<>(ace.rights))).append(')').toString();
+    }
+
+    static List<String> grantCommand(String systemRoot, String sid, Path folder, Ace ace) {
+        return List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/grant", "*" + sid + ":" + spec(ace), "/Q");
     }
 
     synchronized void ensure(String sid, Path folder, boolean write) throws WorkbenchException, IOException {
         Path f = folder.toAbsolutePath().normalize();
-        String key = sid + "|" + (write ? "M" : "RX") + "|" + f.toString().toLowerCase(Locale.ROOT);
-        if (done.contains(key)) return;
         if (write) Files.createDirectories(f);
         if (!Files.isDirectory(f)) throw new WorkbenchException("Can't grant the sandbox " + f + ": it isn't a folder.");
-        Result r = run(grantCommand(systemRoot, sid, f, write));
-        if (r.code == 0) {
-            done.add(key);
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, String.join("\n", done) + "\n", StandardCharsets.UTF_8);
-            return;
+        List<Ace> wanted = write ? List.of(INSIDE_WRITE, ROOT_WRITE) : List.of(READ_ONLY);
+        String acl = acl(f);
+        for (Ace ace : wanted) {
+            if (acl != null && hasAllow(acl, f, sid, ace)) continue;
+            Result r = run(grantCommand(systemRoot, sid, f, ace));
+            if (r.code == 0) continue;
+            // Read-only folders we don't own (a JDK in Program Files) are often readable by every AppContainer already.
+            if (!write && acl != null && everyAppContainer(acl, f, Set.of("RX", "R", "M", "F"))) continue;
+            throw new WorkbenchException("Couldn't give the sandbox " + (write ? "write" : "read") + " access to " + f
+                    + " (icacls exit " + r.code + ": " + r.out.strip() + "), so nothing was started.");
         }
-        // Read-only folders we don't own (a JDK in Program Files) are often readable by every AppContainer already.
-        if (!write && everyAppContainerCanRead(f)) return;
-        throw new WorkbenchException("Couldn't give the sandbox " + (write ? "write" : "read") + " access to " + f
-                + " (icacls exit " + r.code + ": " + r.out.strip() + "), so nothing was started.");
     }
 
     /**
      * Java and Gradle look up every parent folder's exact name (toRealPath lists each parent), so each parent of a
-     * granted folder must be listable by the sandbox. This grants the shared "vccworkbenchparentlist" capability
-     * the right to list names (RD) and read attributes (RA) of that one folder only: not inherited, no file contents.
-     * Folders Sean doesn't own (C:\ and C:\Users) need this once from an admin terminal; until then nothing starts.
+     * granted folder must be listable. The shared "vccworkbenchparentlist" capability gets list (RD), read
+     * attributes (RA), traverse (X) and synchronize (S) on that one folder only, not inherited. This shows the
+     * names, sizes and dates of entries in those parent folders, never file contents. Folders Sean doesn't own
+     * (C:\ and C:\Users) need it once from an admin terminal; until then nothing starts.
      */
     synchronized void ensureParents(String capSid, Path folder) throws WorkbenchException, IOException {
         List<Path> missing = new ArrayList<>();
         for (Path p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) {
-            String key = capSid + "|L|" + p.toString().toLowerCase(Locale.ROOT);
-            if (done.contains(key)) continue;
-            // Already ours, already open to every AppContainer (Program Files), or ours to grant (folders Sean owns).
-            if (hasAce(p, capSid) || everyAppContainerCanRead(p) || run(listCommand(systemRoot, capSid, p)).code == 0) {
-                done.add(key);
-                continue;
-            }
+            String acl = acl(p);
+            if (acl != null && (hasAllow(acl, p, capSid, PARENT_LIST) || everyAppContainer(acl, p, Set.of("RX", "R", "M", "F")))) continue;
+            if (run(grantCommand(systemRoot, capSid, p, PARENT_LIST)).code == 0) continue;
             missing.add(p);
         }
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, String.join("\n", done) + "\n", StandardCharsets.UTF_8);
         if (!missing.isEmpty()) {
             StringBuilder b = new StringBuilder("The sandbox needs to list folder names (not read files) in ").append(missing)
                     .append(", and only an administrator can allow that for these Windows folders. Once, in an admin terminal:");
@@ -82,27 +91,50 @@ final class Grants {
         }
     }
 
-    static List<String> listCommand(String systemRoot, String capSid, Path folder) {
-        return List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/grant", "*" + capSid + ":(RD,RA,X,S)", "/Q");
-    }
-
     static List<String> adminCommand(String capSid, Path folder) {
         String f = folder.toString();
-        return List.of("icacls", f.endsWith("\\") ? "\"" + f + "\\\"" : "\"" + f + "\"", "/grant", "*" + capSid + ":(RD,RA,X,S)");
+        return List.of("icacls", f.endsWith("\\") ? "\"" + f + "\\\"" : "\"" + f + "\"", "/grant", "*" + capSid + ":" + spec(PARENT_LIST));
     }
 
-    private boolean hasAce(Path f, String sid) throws IOException {
+    private String acl(Path f) throws IOException {
         Result r = run(List.of(systemRoot + "\\System32\\icacls.exe", f.toString()));
-        return r.code == 0 && r.out.toUpperCase(Locale.ROOT).contains(sid.toUpperCase(Locale.ROOT) + ":");
+        return r.code == 0 ? r.out : null;
     }
 
-    private boolean everyAppContainerCanRead(Path f) throws IOException {
-        Result r = run(List.of(systemRoot + "\\System32\\icacls.exe", f.toString()));
-        if (r.code != 0) return false;
-        for (String line : r.out.split("\\R")) {
-            String l = line.toUpperCase(Locale.ROOT);
-            if ((l.contains("ALL APPLICATION PACKAGES") || l.contains("S-1-15-2-1:")) && (l.contains("(RX)") || l.contains("(F)") || l.contains("(M)") || l.contains("(R)"))) {
-                return true;
+    private static final Pattern GROUP = Pattern.compile("\\(([^)]*)\\)");
+
+    /** The ACE groups of the lines for {@code who} (a SID or name), parsed; DENY entries are skipped. */
+    static List<Ace> aces(String icaclsOutput, Path f, String who) {
+        List<Ace> out = new ArrayList<>();
+        String path = f.toString().toUpperCase(Locale.ROOT);
+        for (String raw : icaclsOutput.split("\\R")) {
+            String line = raw.strip();
+            String upper = line.toUpperCase(Locale.ROOT);
+            if (upper.startsWith(path + " ")) line = line.substring(path.length()).strip(); // first line starts with the path
+            int at = line.toUpperCase(Locale.ROOT).indexOf(who.toUpperCase(Locale.ROOT) + ":");
+            if (at != 0) continue;
+            String rest = line.substring(who.length() + 1);
+            List<String> groups = new ArrayList<>();
+            Matcher m = GROUP.matcher(rest);
+            while (m.find()) groups.add(m.group(1).toUpperCase(Locale.ROOT));
+            if (groups.isEmpty() || groups.contains("DENY")) continue;
+            Set<String> rights = new TreeSet<>(List.of(groups.get(groups.size() - 1).split(",")));
+            Set<String> flags = new TreeSet<>(groups.subList(0, groups.size() - 1));
+            flags.remove("I"); // inherited from the parent: still applies
+            out.add(new Ace(flags, rights));
+        }
+        return out;
+    }
+
+    static boolean hasAllow(String icaclsOutput, Path f, String sid, Ace wanted) {
+        return aces(icaclsOutput, f, sid).stream().anyMatch(a -> a.flags.equals(wanted.flags) && a.rights.containsAll(wanted.rights));
+    }
+
+    /** True when every AppContainer may already read this folder itself (not inherit-only, not deny). */
+    static boolean everyAppContainer(String icaclsOutput, Path f, Set<String> anyOf) {
+        for (String who : List.of("APPLICATION PACKAGE AUTHORITY\\ALL APPLICATION PACKAGES", "S-1-15-2-1")) {
+            for (Ace a : aces(icaclsOutput, f, who)) {
+                if (!a.flags.contains("IO") && a.rights.stream().anyMatch(anyOf::contains)) return true;
             }
         }
         return false;
@@ -110,24 +142,34 @@ final class Grants {
 
     private record Result(int code, String out) {}
 
+    /** Runs icacls with a real time limit: output is drained on another thread so waitFor's timeout works. */
     private static Result run(List<String> cmd) throws IOException {
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        Process p;
+        synchronized (LaunchLock.LOCK) {
+            p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        }
         p.getOutputStream().close();
-        byte[] out = p.getInputStream().readAllBytes();
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        Thread drain = new Thread(() -> {
+            try (InputStream in = p.getInputStream()) {
+                in.transferTo(buf);
+            } catch (IOException ignored) {
+                // process ended
+            }
+        }, "vcc-icacls-drain");
+        drain.setDaemon(true);
+        drain.start();
         try {
             if (!p.waitFor(120, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                return new Result(-1, "icacls timed out");
+                return new Result(-1, "icacls timed out after 120 s");
             }
+            drain.join(5000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             p.destroyForcibly();
             return new Result(-1, "interrupted");
         }
-        return new Result(p.exitValue(), new String(out, StandardCharsets.UTF_8));
-    }
-
-    static List<String> describe(Set<String> keys) {
-        return new ArrayList<>(keys);
+        return new Result(p.exitValue(), buf.toString(StandardCharsets.UTF_8));
     }
 }

@@ -22,7 +22,10 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 final class WinProc implements Proc {
     private static final int BUF = 64 * 1024;
     private final Arena arena = Arena.ofShared();
-    private final Object lock = new Object();
+    /** Guards handle lifetime. Held only briefly: never across a blocking call. kill() and stats() use it. */
+    private final java.util.concurrent.locks.ReentrantReadWriteLock handles = new java.util.concurrent.locks.ReentrantReadWriteLock();
+    /** Serializes console writes. A write can block on a full pipe; kill() never waits for this lock. */
+    private final Object writeLock = new Object();
     private final MemorySegment job;
     private final MemorySegment process;
     private final MemorySegment outRead;
@@ -56,6 +59,7 @@ final class WinProc implements Proc {
                 if (len == 0) return 0;
                 if (closed) return -1;
                 while (true) {
+                    if (closed) return -1;
                     int ok;
                     try {
                         ok = (int) ReadFile.invoke(rstate, outRead, rbuf, Math.min(len, BUF), rcount, MemorySegment.NULL);
@@ -81,31 +85,43 @@ final class WinProc implements Proc {
             }
 
             @Override public void write(byte[] b, int off, int len) throws IOException {
-                synchronized (lock) {
-                    if (closed || isNull(WinProc.this.inWrite)) throw new IOException("The process's input is closed.");
-                    try (Arena a = Arena.ofConfined()) {
-                        MemorySegment buf = a.allocate(Math.max(1, len));
-                        MemorySegment.copy(b, off, buf, JAVA_BYTE, 0, len);
-                        MemorySegment n = a.allocate(JAVA_INT);
-                        MemorySegment st = a.allocate(CAPTURE);
-                        int done = 0;
-                        while (done < len) {
-                            int ok = (int) WriteFile.invoke(st, WinProc.this.inWrite, buf.asSlice(done), len - done, n, MemorySegment.NULL);
-                            if (ok == 0) throw new IOException(fail("WriteFile", lastError(st)).getMessage());
-                            done += n.get(JAVA_INT, 0);
+                synchronized (writeLock) {
+                    // Read lock: close() waits for this write to fail or finish; once the job is killed the pipe
+                    // breaks and WriteFile returns, so close() never waits long. kill() needs no lock here.
+                    handles.readLock().lock();
+                    try {
+                        if (closed || isNull(WinProc.this.inWrite)) throw new IOException("The process's input is closed.");
+                        try (Arena a = Arena.ofConfined()) {
+                            MemorySegment buf = a.allocate(Math.max(1, len));
+                            MemorySegment.copy(b, off, buf, JAVA_BYTE, 0, len);
+                            MemorySegment n = a.allocate(JAVA_INT);
+                            MemorySegment st = a.allocate(CAPTURE);
+                            int done = 0;
+                            while (done < len) {
+                                int ok = (int) WriteFile.invoke(st, WinProc.this.inWrite, buf.asSlice(done), len - done, n, MemorySegment.NULL);
+                                if (ok == 0) throw new IOException(fail("WriteFile", lastError(st)).getMessage());
+                                done += n.get(JAVA_INT, 0);
+                            }
+                        } catch (IOException e) {
+                            throw e;
+                        } catch (Throwable t) {
+                            throw new IOException(t);
                         }
-                    } catch (IOException e) {
-                        throw e;
-                    } catch (Throwable t) {
-                        throw new IOException(t);
+                    } finally {
+                        handles.readLock().unlock();
                     }
                 }
             }
 
             @Override public void close() {
-                synchronized (lock) {
-                    closeQuietly(WinProc.this.inWrite);
-                    WinProc.this.inWrite = MemorySegment.NULL;
+                synchronized (writeLock) {
+                    handles.writeLock().lock();
+                    try {
+                        closeQuietly(WinProc.this.inWrite);
+                        WinProc.this.inWrite = MemorySegment.NULL;
+                    } finally {
+                        handles.writeLock().unlock();
+                    }
                 }
             }
         };
@@ -121,6 +137,7 @@ final class WinProc implements Proc {
                 while (!waitFor(Duration.ofMinutes(10))) {
                     if (closed) return;
                 }
+                if (closed) return;
                 Thread.sleep(2000);
                 kill();
             } catch (InterruptedException ignored) {
@@ -137,9 +154,24 @@ final class WinProc implements Proc {
     @Override public String enforcement() { return enforcement; }
 
     @Override public boolean waitFor(Duration max) throws InterruptedException {
-        if (exit != null) return true;
-        if (closed) return true;
-        long ms = Math.max(0, Math.min(max.toMillis(), Integer.MAX_VALUE - 1L));
+        // Waits in slices of at most 1 s, holding the read lock only for each short wait, so close() is never
+        // blocked for long and the process handle is never used after it is closed.
+        long end = System.nanoTime() + max.toNanos();
+        while (true) {
+            if (exit != null || closed) return true;
+            long left = (end - System.nanoTime()) / 1_000_000;
+            handles.readLock().lock();
+            try {
+                if (exit != null || closed) return true;
+                if (waitSlice(Math.max(0, Math.min(1000, left)))) return true;
+            } finally {
+                handles.readLock().unlock();
+            }
+            if (left <= 0) return false;
+        }
+    }
+
+    private boolean waitSlice(long ms) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
             int r = (int) WaitForSingleObject.invoke(st, process, (int) ms);
@@ -160,21 +192,27 @@ final class WinProc implements Proc {
     }
 
     @Override public void kill() {
-        synchronized (lock) {
+        // Only waits for close() (short); never for a console write.
+        handles.readLock().lock();
+        try {
             if (closed) return;
             try (Arena a = Arena.ofConfined()) {
                 int ignored = (int) TerminateJobObject.invoke(a.allocate(CAPTURE), job, 1);
             } catch (Throwable ignored) {
                 // close() still ends the job through KILL_ON_JOB_CLOSE
             }
+        } finally {
+            handles.readLock().unlock();
         }
     }
 
     @Override public String stats() {
         if (closed) return finalStats;
-        synchronized (lock) {
-            if (closed) return finalStats;
-            return readStats();
+        handles.readLock().lock();
+        try {
+            return closed ? finalStats : readStats();
+        } finally {
+            handles.readLock().unlock();
         }
     }
 
@@ -196,15 +234,20 @@ final class WinProc implements Proc {
     }
 
     @Override public void close() {
-        synchronized (lock) {
+        // End the job first (no lock needed), so a writer blocked on a full pipe fails and releases its read lock.
+        kill();
+        handles.writeLock().lock();
+        try {
             if (closed) return;
             finalStats = readStats();
             closed = true;
-            closeQuietly(job); // KILL_ON_JOB_CLOSE: anything left in the job ends here
+            closeQuietly(job); // KILL_ON_JOB_CLOSE: anything still in the job ends here
             closeQuietly(process);
             closeQuietly(outRead);
             closeQuietly(inWrite);
             inWrite = MemorySegment.NULL;
+        } finally {
+            handles.writeLock().unlock();
         }
         try {
             arena.close();
