@@ -35,6 +35,7 @@ public final class SandboxProbe {
                         out(action, "OK " + s.count() + " entries");
                     }
                 }
+                case "realpath" -> out(action, "OK " + Path.of(a[1]).toRealPath());
                 case "env" -> out(action, "KEYS " + String.join(",", new TreeSet<>(System.getenv().keySet())));
                 case "exec" -> {
                     Process p = new ProcessBuilder(List.of(a).subList(1, a.length)).redirectErrorStream(true).start();

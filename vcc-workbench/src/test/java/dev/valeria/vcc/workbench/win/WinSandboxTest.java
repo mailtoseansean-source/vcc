@@ -240,6 +240,50 @@ public class WinSandboxTest {
         }
     }
 
+    // ---- information: which parent folders a sandbox can see (Java's toRealPath needs to list each one) ----
+
+    @Test public void reportWhichParentFoldersAreListable() throws Exception {
+        String sys = System.getenv().getOrDefault("SystemDrive", "C:") + "\\";
+        List<String> paths = new ArrayList<>(List.of(sys, sys + "Users", System.getProperty("user.home"), System.getProperty("user.home") + "\\AppData\\Local",
+                System.getProperty("user.home") + "\\AppData\\Local\\Packages", sys + "Program Files", projA.getParent().toString()));
+        for (String p : paths) {
+            String out = run("list", p);
+            System.out.println("LISTABLE " + p + " -> " + out.lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
+        }
+        System.out.println("REALPATH own folder -> " + run("realpath", projA.toString()).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
+        // A drive letter made with subst for the workspace: if the sandbox sees it, parents above the workspace are never listed.
+        String letter = null;
+        for (char c = 'V'; c >= 'P' && letter == null; c--) if (!Files.exists(Path.of(c + ":\\"))) letter = c + ":";
+        if (letter != null) {
+            int code = new ProcessBuilder("subst", letter, ws.toString()).redirectErrorStream(true).start().waitFor();
+            System.out.println("SUBST " + letter + " -> " + ws + " exit " + code);
+            try {
+                launcher.launch(new LaunchSpec(List.of("C:\\Windows\\System32\\icacls.exe", ws.toString()), projA, Map.of(), new Limits(512, 100, 4),
+                        "vcc.probe.a", List.of(projA, home, tmp), readOnly, false, home, tmp)).close();
+                new ProcessBuilder("icacls", ws.toString(), "/grant", "*" + sidOf("vcc.probe.a") + ":(RD,RA,X)").inheritIO().start().waitFor();
+                new ProcessBuilder("icacls", ws.resolve("plugins").toString(), "/grant", "*" + sidOf("vcc.probe.a") + ":(RD,RA,X)").inheritIO().start().waitFor();
+                String sub = letter + "\\plugins\\a";
+                System.out.println("SUBST realpath -> " + run("realpath", sub).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
+                System.out.println("SUBST write -> " + run("write", sub + "\\via-subst.txt").lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
+            } finally {
+                new ProcessBuilder("subst", letter, "/d").start().waitFor();
+            }
+        }
+    }
+
+    private static String sidOf(String name) throws Throwable {
+        try (java.lang.foreign.Arena a = java.lang.foreign.Arena.ofConfined()) {
+            java.lang.foreign.MemorySegment out = a.allocate(java.lang.foreign.ValueLayout.ADDRESS);
+            int hr = (int) Win32.DeriveAppContainerSidFromAppContainerName.invoke(Win32.wstr(a, name), out);
+            assertEquals(0, hr);
+            java.lang.foreign.MemorySegment sid = out.get(java.lang.foreign.ValueLayout.ADDRESS, 0);
+            java.lang.foreign.MemorySegment str = a.allocate(java.lang.foreign.ValueLayout.ADDRESS);
+            int ok = (int) Win32.ConvertSidToStringSidW.invoke(a.allocate(Win32.CAPTURE), sid, str);
+            assertTrue(ok != 0);
+            return Win32.readWstr(str.get(java.lang.foreign.ValueLayout.ADDRESS, 0));
+        }
+    }
+
     // ---- loopback (information: decides whether Sean needs a one-time exemption) ----
 
     @Test public void reportWhetherThisPcCanConnectIntoTheSandbox() throws Exception {
