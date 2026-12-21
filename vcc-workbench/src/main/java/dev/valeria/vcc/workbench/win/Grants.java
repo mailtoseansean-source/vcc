@@ -64,7 +64,8 @@ final class Grants {
         for (Path p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) {
             String key = capSid + "|L|" + p.toString().toLowerCase(Locale.ROOT);
             if (done.contains(key)) continue;
-            if (hasAce(p, capSid) || run(listCommand(systemRoot, capSid, p)).code == 0) {
+            // Already ours, already open to every AppContainer (Program Files), or ours to grant (folders Sean owns).
+            if (hasAce(p, capSid) || everyAppContainerCanRead(p) || run(listCommand(systemRoot, capSid, p)).code == 0) {
                 done.add(key);
                 continue;
             }
