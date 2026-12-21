@@ -64,7 +64,7 @@ public class WinEndToEndTest {
         Path gradleHome = Files.createDirectories(ws.resolve(".gradle-home"));
         Path[] o = own("vcc.build.plugins.e2e");
         LaunchSpec spec = new LaunchSpec(List.of(project.resolve("gradlew.bat").toString(), "build", "-Dorg.gradle.jvmargs=-Xmx1g",
-                "--console=plain", "--no-daemon"), project,
+                "--console=plain", "--no-daemon", "--no-watch-fs"), project,
                 Map.of("JAVA_HOME", java.toString(), "GRADLE_OPTS", "-Xmx256m", "GRADLE_USER_HOME", gradleHome.toString(),
                         "JAVA_TOOL_OPTIONS", "-Xmx1g -Duser.home=" + o[0]),
                 Limits.BUILD, "vcc.build.plugins.e2e", List.of(project, gradleHome, o[0], o[1]), List.of(java), true, o[0], o[1]);

@@ -293,6 +293,8 @@ public final class WorkbenchTools {
         if (!flags.contains("--console=plain")) cmd.add("--console=plain");
         // A daemon would outlive the job, escaping its time limit and the emergency stop.
         if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
+        // Gradle's file watching can't watch a drive letter made for the sandbox ("not a subdirectory of the root").
+        cmd.add("--no-watch-fs");
         Job job;
         try {
             Path[] own = sandboxFolders(box);
