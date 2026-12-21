@@ -74,8 +74,13 @@ final class Grants {
             String[] f = line.split("\t", 3);
             if (f.length != 3) continue;
             Path folder = Path.of(f[2]);
+            // Anyone running as Sean can edit this list: only ever remove sandbox entries (S-1-15-...), never others.
+            if (!f[1].startsWith("S-1-15-") || !f[1].matches("S-1-15-[0-9-]+")) {
+                report.append("skipped ").append(folder).append(": not a sandbox entry (").append(f[1]).append(")\n");
+                continue;
+            }
             try {
-                if (!Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(folder)) {
                     report.append("gone    ").append(folder).append('\n');
                     continue;
                 }
@@ -116,6 +121,9 @@ final class Grants {
         Path f = folder.toAbsolutePath().normalize();
         if (write) Files.createDirectories(f);
         if (!Files.isDirectory(f)) throw new WorkbenchException("Can't grant the sandbox " + f + ": it isn't a folder.");
+        // icacls changes what a junction points to, so the folder and (inside VCC) every folder above it must be real.
+        if (!dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(f)) throw new WorkbenchException("Can't grant the sandbox " + f + ": it is a link or junction.");
+        if (workspace != null && f.startsWith(workspace)) dev.valeria.vcc.workbench.sandbox.Links.requireNone(workspace, f);
         List<Ace> wanted = write ? List.of(INSIDE_WRITE, ROOT_WRITE) : List.of(READ_ONLY);
         String acl = acl(f);
         for (Ace ace : wanted) {

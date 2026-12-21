@@ -42,4 +42,19 @@ public class GradlePinsTest {
             }
         }
     }
+
+    @Test public void gradleCleanupNeverDeletesThroughALink() throws Exception {
+        java.nio.file.Path root = tmp.getRoot().toPath();
+        java.nio.file.Path outside = java.nio.file.Files.createDirectories(root.resolve("personal"));
+        java.nio.file.Files.writeString(outside.resolve("keep.txt"), "mine");
+        java.nio.file.Path proj = java.nio.file.Files.createDirectories(root.resolve("ws/plugins/p"));
+        java.nio.file.Files.createDirectories(proj.resolve("gradle/wrapper"));
+        java.nio.file.Files.writeString(proj.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionSha256Sum=" + "a".repeat(64) + "\n");
+        java.nio.file.Path h = java.nio.file.Files.createDirectories(root.resolve("ws/.gradle-home/box/wrapper/dists/gradle-x-bin/abc"));
+        java.nio.file.Files.createSymbolicLink(h.resolve("gradle-x"), outside);   // the "unpacked Gradle" is a link to a personal folder
+        java.nio.file.Files.createSymbolicLink(root.resolve("ws/.gradle-home/box/wrapper/dists/evil"), outside);
+        GradlePins.freshDistribution(root.resolve("ws"), proj, root.resolve("ws/.gradle-home/box"));
+        assertTrue(java.nio.file.Files.exists(outside.resolve("keep.txt")));
+        assertFalse(java.nio.file.Files.exists(h.resolve("gradle-x"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+    }
 }

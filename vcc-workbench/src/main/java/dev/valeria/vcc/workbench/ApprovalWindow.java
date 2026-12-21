@@ -69,16 +69,19 @@ public final class ApprovalWindow {
         }
     }
 
-    private static boolean physical() {
+    private static boolean physical(String windowTitle, java.awt.Rectangle button, double scale) {
         try {
-            return (boolean) Class.forName("dev.valeria.vcc.workbench.win.PhysicalClickGuard").getMethod("lastClickWasPhysical").invoke(null);
+            return (boolean) Class.forName("dev.valeria.vcc.workbench.win.PhysicalClickGuard")
+                    .getMethod("consumeRealClickInside", String.class, java.awt.Rectangle.class, double.class).invoke(null, windowTitle, button, scale);
         } catch (Throwable t) {
             return false;
         }
     }
 
     private static void show(String title, String body) {
-        JFrame frame = new JFrame("VCC workbench: " + title);
+        // A random tag in the title, so the click check finds exactly this window.
+        String windowTitle = "VCC workbench: " + title + "  [" + Long.toHexString(new java.security.SecureRandom().nextLong() & 0xffffffL) + "]";
+        JFrame frame = new JFrame(windowTitle);
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent e) { System.exit(1); }
@@ -115,8 +118,10 @@ public final class ApprovalWindow {
         allow.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override public void mouseReleased(java.awt.event.MouseEvent e) {
                 if (!allow.isEnabled() || !allow.contains(e.getPoint()) || e.getButton() != java.awt.event.MouseEvent.BUTTON1) return;
-                if (physical()) System.exit(ALLOW_EXIT_CODE);
-                countdown.setText("That click came from software, not your mouse. Allow needs your real click.");
+                java.awt.Rectangle r = javax.swing.SwingUtilities.convertRectangle(allow.getParent(), allow.getBounds(), frame.getRootPane());
+                double scale = frame.getGraphicsConfiguration().getDefaultTransform().getScaleX();
+                if (physical(windowTitle, r, scale)) System.exit(ALLOW_EXIT_CODE);
+                countdown.setText("That click didn't come from your mouse on this button. Click Allow again with your mouse.");
             }
         });
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 12));

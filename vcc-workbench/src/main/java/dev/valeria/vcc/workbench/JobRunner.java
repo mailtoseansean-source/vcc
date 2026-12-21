@@ -311,15 +311,23 @@ public final class JobRunner implements AutoCloseable {
      * Only a file that disappears during the count is skipped. Not counted: NTFS alternate data streams; the 2 GB
      * free-space floor still stops every job if those fill the drive.
      */
+    /** For the Windows tests in another package. */
+    public static long sizeUpToForTests(List<Path> folders, long stopAt) {
+        return sizeUpTo(folders, stopAt);
+    }
+
     static long sizeUpTo(List<Path> folders, long stopAt) {
         long[] total = {0};
         boolean[] unreadable = {false};
         for (Path f : folders) {
-            if (total[0] > stopAt || !Files.isDirectory(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            if (total[0] > stopAt || !dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(f)) continue;
             try {
                 Files.walkFileTree(f, new java.nio.file.SimpleFileVisitor<>() {
                     @Override public java.nio.file.FileVisitResult preVisitDirectory(Path dir, java.nio.file.attribute.BasicFileAttributes a) {
                         total[0] += MIN_ENTRY_BYTES;
+                        // A junction or link: count the entry, never walk into it (its target is either another granted
+                        // folder, counted there, or somewhere the sandbox can't write).
+                        if (a.isSymbolicLink() || a.isOther()) return java.nio.file.FileVisitResult.SKIP_SUBTREE;
                         return total[0] > stopAt ? java.nio.file.FileVisitResult.TERMINATE : java.nio.file.FileVisitResult.CONTINUE;
                     }
 

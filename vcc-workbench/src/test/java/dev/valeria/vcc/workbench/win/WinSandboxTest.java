@@ -465,6 +465,47 @@ public class WinSandboxTest {
         l2.release("vcc.probe.r");
     }
 
+    /** The helper (Sean's rights) must never delete, count or grant through a junction a build planted. */
+    @Test public void helperNeverFollowsAJunction() throws Throwable {
+        Path root = Files.createTempDirectory("vcc-junction-test").toRealPath();
+        Path personal = Files.createDirectories(root.resolve("personal"));
+        Files.writeString(personal.resolve("keep.txt"), "mine");
+        Path proj = Files.createDirectories(root.resolve("ws/plugins/p/gradle/wrapper")).getParent().getParent();
+        Files.writeString(proj.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionSha256Sum=" + "a".repeat(64) + "\n");
+        Path hashDir = Files.createDirectories(root.resolve("ws/.gradle-home/box/wrapper/dists/gradle-x-bin/abc"));
+        Path junction = hashDir.resolve("gradle-x");
+        Process mk = new ProcessBuilder("cmd", "/c", "mklink", "/J", junction.toString(), personal.toString()).redirectErrorStream(true).start();
+        String made = new String(mk.getInputStream().readAllBytes());
+        mk.waitFor();
+        assumeTrue("junction made: " + made, Files.exists(junction, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(junction));
+        dev.valeria.vcc.workbench.GradlePins.freshDistribution(root.resolve("ws"), proj, root.resolve("ws/.gradle-home/box"));
+        assertTrue("the junction's target must survive", Files.exists(personal.resolve("keep.txt")));
+        assertFalse("the junction itself is removed", Files.exists(junction, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        // a junction inside a granted folder is not walked (personal folder isn't counted)
+        Path box = Files.createDirectories(root.resolve("ws/box2"));
+        Process mk2 = new ProcessBuilder("cmd", "/c", "mklink", "/J", box.resolve("j").toString(), personal.toString()).redirectErrorStream(true).start();
+        mk2.getInputStream().readAllBytes();
+        mk2.waitFor();
+        Files.write(personal.resolve("big.bin"), new byte[3 * 1024 * 1024]);
+        assertTrue(dev.valeria.vcc.workbench.JobRunner.sizeUpToForTests(java.util.List.of(box), Long.MAX_VALUE - 1) < 1024 * 1024);
+        // and the sandbox can't be granted a junction (one inside the real test workspace, so only the junction check can refuse it)
+        Path wsJunction = ws.resolve("plugins/jx");
+        Process mk3 = new ProcessBuilder("cmd", "/c", "mklink", "/J", wsJunction.toString(), personal.toString()).redirectErrorStream(true).start();
+        mk3.getInputStream().readAllBytes();
+        mk3.waitFor();
+        WorkbenchException refused = null;
+        try (Proc p = launcher.launch(new LaunchSpec(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "-version"), projA, Map.of(),
+                new Limits(1024, 100, 8), "vcc.probe.a", List.of(projA, home, tmp, wsJunction), readOnly, false, home, tmp))) {
+            p.waitFor(java.time.Duration.ofSeconds(30));
+        } catch (WorkbenchException e) {
+            refused = e;
+        }
+        assertNotNull("granting a junction must be refused", refused);
+        assertTrue(refused.getMessage(), refused.getMessage().contains("link or junction"));
+        Files.deleteIfExists(wsJunction);
+    }
+
     @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {
         String before = ParentAcl.read(Path.of(System.getProperty("user.home")));
         String plan = ParentListSetup.run("plan", ws, base.resolve("grants-plan.txt"), false);

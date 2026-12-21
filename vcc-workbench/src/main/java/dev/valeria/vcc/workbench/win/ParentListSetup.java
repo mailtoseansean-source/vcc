@@ -50,6 +50,25 @@ public final class ParentListSetup {
         if (pf == null || !jar.toRealPath().startsWith(Path.of(pf).toRealPath())) {
             throw new WorkbenchException("grant only runs from a copy of the helper under " + pf + " (only administrators can change files there). This one is at " + jar + ". Nothing was changed.");
         }
+        // The Java that runs this must be admin-only too, and nothing may load extra code into it before main().
+        Path javaHome = Path.of(System.getProperty("java.home")).toRealPath();
+        if (!javaHome.startsWith(Path.of(pf).toRealPath())) {
+            throw new WorkbenchException("As administrator, use a Java installed under " + pf + ", not " + javaHome + ". Nothing was changed.");
+        }
+        for (String v : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH")) {
+            String val = System.getenv(v);
+            if (val != null && !val.isBlank()) {
+                throw new WorkbenchException("The environment variable " + v + " is set, so other code could run inside this administrator command. "
+                        + "Open a new administrator terminal, run: set " + v + "=   and try again. Nothing was changed.");
+            }
+        }
+        for (String arg : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            String l = arg.toLowerCase(java.util.Locale.ROOT);
+            if (l.startsWith("-javaagent") || l.startsWith("-agentlib") || l.startsWith("-agentpath") || l.startsWith("-xbootclasspath")
+                    || l.startsWith("--patch-module") || l.startsWith("-djava.system.class.loader")) {
+                throw new WorkbenchException("Java was started with " + arg + ", which can run other code. Run it without that. Nothing was changed.");
+            }
+        }
         String sha = ownJarSha();
         if (expectSha == null || !sha.equalsIgnoreCase(expectSha.strip())) {
             throw new WorkbenchException("The helper jar's SHA-256 is " + sha + ", which doesn't match --expect-sha256 " + expectSha + ". Nothing was changed.");
@@ -100,6 +119,8 @@ public final class ParentListSetup {
                 }
             }
             case "revoke-all" -> {
+                // Its list of folders is a file any program running as Sean can edit, so never act on it as administrator.
+                if (elevated) throw new WorkbenchException("--revoke-sandbox-grants doesn't need an administrator terminal and refuses to run in one. Use a normal terminal.");
                 b.append("Removing every permission entry the VCC helper added (listed in ").append(l.grantsManifest()).append("):\n");
                 b.append(l.revokeAllGrants());
                 b.append("Sandboxes get their entries back automatically the next time they start. C:\\ and C:\\Users are not in this list; use --parent-list revoke for those.");

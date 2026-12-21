@@ -81,18 +81,29 @@ public final class GradlePins {
     public static String freshDistribution(Path base, Path project, Path gradleHome) throws IOException, WorkbenchException {
         String sha = load(base, project.resolve(PROPS)).getProperty("distributionSha256Sum", "").toLowerCase(java.util.Locale.ROOT);
         Path dists = gradleHome.resolve("wrapper").resolve("dists");
-        if (!Files.isDirectory(dists, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return "";
+        // Everything under the Gradle home is sandbox-writable: never enter a link or junction, only remove it.
+        if (!dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(gradleHome) || !dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(gradleHome.resolve("wrapper"))) return "";
+        if (!dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(dists)) {
+            if (dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(dists)) Files.delete(dists);
+            return "";
+        }
         int verified = 0, removed = 0;
         try (var names = Files.list(dists)) {
             for (Path name : names.toList()) {
-                if (!Files.isDirectory(name, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(name)) {
+                    if (dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(name)) Files.delete(name);
+                    continue;
+                }
                 try (var hashes = Files.list(name)) {
                     for (Path h : hashes.toList()) {
-                        if (!Files.isDirectory(h, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                        if (!dev.valeria.vcc.workbench.sandbox.Links.isPlainDir(h)) {
+                            if (dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(h)) Files.delete(h);
+                            continue;
+                        }
                         try (var items = Files.list(h)) {
                             for (Path item : items.toList()) {
                                 String n = item.getFileName().toString();
-                                if (n.endsWith(".zip") && Files.isRegularFile(item, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                if (n.endsWith(".zip") && Files.isRegularFile(item, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(item)) {
                                     if (BuildFingerprint.sha256(item).equals(sha)) {
                                         verified++;
                                     } else {
@@ -112,14 +123,7 @@ public final class GradlePins {
     }
 
     private static void deleteTree(Path p) throws IOException {
-        if (Files.isSymbolicLink(p) || !Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            Files.deleteIfExists(p);
-            return;
-        }
-        try (var s = Files.list(p)) {
-            for (Path c : s.toList()) deleteTree(c);
-        }
-        Files.deleteIfExists(p);
+        dev.valeria.vcc.workbench.sandbox.Links.deleteTree(p);
     }
 
     /** Writes distributionSha256Sum into the wrapper properties, keeping every other line. */

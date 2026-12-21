@@ -59,18 +59,14 @@ public final class BuildFingerprint {
         try (var s = Files.list(home)) {
             for (Path f : s.toList()) {
                 String n = lower(f.getFileName().toString());
-                if (Files.isRegularFile(f) && (n.equals("gradle.properties") || n.equals("init.gradle") || n.equals("init.gradle.kts"))) {
+                if (Files.isRegularFile(f, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !dev.valeria.vcc.workbench.sandbox.Links.isLinkLike(f) && (n.equals("gradle.properties") || n.equals("init.gradle") || n.equals("init.gradle.kts"))) {
                     out.put("<gradle-home>/" + f.getFileName(), sha256(f));
                 }
             }
         }
         Path init = home.resolve("init.d");
-        if (Files.isDirectory(init)) {
-            try (var s = Files.walk(init)) {
-                for (Path f : s.filter(Files::isRegularFile).toList()) {
-                    out.put("<gradle-home>/" + rel(home, f), sha256(f));
-                }
-            }
+        for (Path f : dev.valeria.vcc.workbench.sandbox.Links.plainFiles(init, 8)) {
+            out.put("<gradle-home>/" + rel(home, f), sha256(f));
         }
         return out;
     }
@@ -102,8 +98,8 @@ public final class BuildFingerprint {
     static Set<Path> includedBuilds(Path project) throws IOException {
         Set<Path> out = new HashSet<>();
         Path real = project.toRealPath();
-        try (var s = Files.walk(project, 3)) {
-            for (Path f : s.filter(Files::isRegularFile).toList()) {
+        {
+            for (Path f : dev.valeria.vcc.workbench.sandbox.Links.plainFiles(project, 3)) {
                 String n = lower(f.getFileName().toString());
                 if (!n.equals("settings.gradle") && !n.equals("settings.gradle.kts")) continue;
                 if (Files.isSymbolicLink(f) || Files.size(f) > 1_000_000) continue;
