@@ -83,8 +83,10 @@ public final class ApprovalWindow {
         String windowTitle = "VCC workbench: " + title + "  [" + Long.toHexString(new java.security.SecureRandom().nextLong() & 0xffffffL) + "]";
         JFrame frame = new JFrame(windowTitle);
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        long[] shownAt = {0}; // 0 until the window is really on screen; Allow does nothing before that
         frame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent e) { System.exit(1); }
+            @Override public void windowOpened(WindowEvent e) { shownAt[0] = System.nanoTime(); }
         });
 
         JLabel heading = new JLabel(title);
@@ -115,14 +117,13 @@ public final class ApprovalWindow {
         boolean guard = clickGuard();
         allow.setEnabled(guard);
         if (!guard) allow.setToolTipText("Allow is off: this PC can't tell a real click from an automated one here.");
-        long[] shownAt = {Long.MAX_VALUE};
         allow.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override public void mouseReleased(java.awt.event.MouseEvent e) {
                 if (!allow.isEnabled() || !allow.contains(e.getPoint()) || e.getButton() != java.awt.event.MouseEvent.BUTTON1) return;
                 java.awt.Rectangle r = javax.swing.SwingUtilities.convertRectangle(allow.getParent(), allow.getBounds(), frame.getRootPane());
                 double scale = frame.getGraphicsConfiguration().getDefaultTransform().getScaleX();
                 boolean real = physical(windowTitle, r, scale);
-                if (System.nanoTime() - shownAt[0] < 1_000_000_000L) { // a click already on its way when the window popped up
+                if (shownAt[0] == 0 || System.nanoTime() - shownAt[0] < 1_000_000_000L) { // a click already on its way when the window popped up
                     countdown.setText("The window just opened. Read it, then click Allow.");
                     return;
                 }
@@ -154,7 +155,6 @@ public final class ApprovalWindow {
         });
         tick.start();
 
-        shownAt[0] = System.nanoTime();
         frame.setVisible(true);
         frame.toFront();
         deny.requestFocusInWindow();

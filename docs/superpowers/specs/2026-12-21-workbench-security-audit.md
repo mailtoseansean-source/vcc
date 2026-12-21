@@ -2,7 +2,7 @@
 
 Scope: the unsandboxed helper (`vcc-workbench.jar`, Java 25, Sean's account) as the boundary between Claude, the sandboxed jobs and Sean's PC. Passing tests mean the tested protections were enforced in those tests, on that machine. They don't prove complete security. Nothing here counts as verified on Sean's PC until `sandbox_selftest` passes there.
 
-Revised after the second (H1, H2, M1-M9, L1-L10) third and fourth independent reviews. The fixes made after the fourth review have been tested but not independently reviewed. Where this document earlier claimed more than the code did, the claim is corrected below and the change is noted.
+Revised after the second (H1, H2, M1-M9, L1-L10) third and fourth independent reviews. The same reviewer re-checked the fixes made after the fourth review; its last five small findings were fixed after that and are tested, not re-reviewed. Where this document earlier claimed more than the code did, the claim is corrected below and the change is noted.
 
 ## Enforcement vs permission checks
 
@@ -14,7 +14,7 @@ Revised after the second (H1, H2, M1-M9, L1-L10) third and fourth independent re
 | Clean environment block | Enforced by construction (the child only ever gets the block the helper builds) |
 | Process starts only after limits, job assignment and token checks pass | Enforced by the launch order (suspended until verified) |
 | Disk limit per job, 2 GB free-space floor, log size caps | Helper check every 20 s, not Windows (no per-folder quota without admin). A job can overshoot between checks. NTFS alternate data streams are not counted; the free-space floor still stops every job |
-| Allow windows | Helper permission check. Allow needs a mouse press and release that a low-level hook saw, that Windows does not flag as injected, both on the Allow button itself with no other window over it, each click used once. Keyboard, SendInput and posted window messages don't count. **It is not protection against a program already running as Sean:** such a program can edit `~/.vcc/workbench/approvals.json` or replace the helper. Sandboxed jobs can't reach either |
+| Allow windows | Helper permission check. Allow needs a mouse press and release that a low-level hook saw, that Windows does not flag as injected, both on the Allow button itself with no other window over it, each click used once. Keyboard, SendInput and posted window messages don't count (tested). Covered, moved or look-alike windows are checked too, but that part and a real click at other display scalings are untested. **It is not protection against a program already running as Sean:** such a program can edit `~/.vcc/workbench/approvals.json` or replace the helper. Sandboxed jobs can't reach either |
 | Approval binding (scripts, tasks, flags, internet, sandbox, writes, helper jar SHA-256), task/flag allowlists, server.properties checks, plugins only from builds/ | Helper permission checks |
 
 ## Inputs the helper treats as untrusted
@@ -53,8 +53,8 @@ Residual risks:
 - From the helper: reads and writes of single files in sandbox-writable folders check each folder on the path and open the file NOFOLLOW_LINKS. Folder walks (disk count, Gradle cleanup) never enter a link or junction; cleanup deletes the link itself. The build fingerprint refuses the build if a link or junction could hide build code.
 - Folder grants check that the folder, and every folder above it inside VCC, is real, then run icacls, which would follow a junction swapped in after that check.
 - Parent-folder entries (ParentAcl) use one handle for read, change, check and undo, refuse junctions, and ask Windows for the handle's real path, so a swapped folder higher up is caught.
-- The path checks above are check-then-use, so on their own they could be raced by code that can write in that folder. The defence is that no such code runs: the helper reads, writes, grants or cleans a project's or server's folders only while that sandbox is reserved and has no process. Builds hold it from before the first check until the launch, and outputs are copied before it is released. `server_install`, the EULA step and `server_start` need a stopped server. The join relay, which does start beside a running server, creates and grants nothing.
-- What still touches a folder while sandboxed code runs: the disk counter (reads names and sizes only; the worst case is a wrong count that stops the job) and the relay's socket file (the helper connects to it and copies bytes).
+- The path checks above are check-then-use, so on their own they could be raced by code that can write in that folder. The defence is that no such code runs: the helper reads, writes, grants or cleans a project's or server's folders only while that sandbox is reserved and has no process. Builds hold it from before the first check until the launch, and outputs are copied before it is released. `server_install`, the EULA step and `server_start` need a stopped server. The join relay, which does start beside a running server, creates and grants nothing in the server's folders.
+- What still touches a folder while sandboxed code runs: the disk counter (reads names and sizes only; the worst case is a wrong count that stops the job) and the relay's socket file (the helper connects to it and copies bytes), and `workbench_status` and project lookup check whether files exist.
 - Not covered: a program running as Sean outside the sandbox can swap folders at any time. Opening every path part by handle would add a second layer; it isn't built.
 - Windows itself also checks junctions made by sandboxed processes (the target must be writable for the sandbox). That was found by reverse engineering, has been bypassed in the past, and Microsoft doesn't document it as a guarantee, so nothing here relies on it.
 - Not covered: Windows redirection guard (L5) isn't turned on; the checks above don't depend on it.
@@ -79,7 +79,7 @@ Residual risks:
 - Helper can't load the sandbox (wrong Java, not Windows): every job is refused, and workbench_status says why.
 - Helper can't check for the STOP file, or can't read free disk space: acts as stopped / full.
 - Disk count meets a folder or file it can't read: the job counts as over its limit and is stopped.
-- Self-test probes report DENIED only when Windows actually refused (access denied, missing privilege, blocked name lookup or socket); any other failure is an ERROR and fails the check. The memory check passes only with proof the probe ran and stopped at the cap.
+- Self-test probes report DENIED only when Windows actually refused (access denied, missing privilege, blocked name lookup or socket); any other failure is an ERROR and fails the check, except the localhost check, which passes when the test listener saw no connection. The memory check passes only with proof the probe ran and stopped at the cap.
 
 ## Crash behaviour (tested on the CI runner)
 

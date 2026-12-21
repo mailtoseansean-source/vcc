@@ -69,7 +69,7 @@ public final class ParentListSetup {
             String k = e.getKey().toUpperCase(java.util.Locale.ROOT);
             if (List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH").contains(k) && !e.getValue().isBlank()) {
                 return "The environment variable " + k + " is set, so other code could run inside this administrator command. "
-                        + "Open a new administrator terminal, run: set " + k + "=   and try again.";
+                        + "In PowerShell run: Remove-Item Env:" + k + "   and try again.";
             }
         }
         for (String arg : jvmArgs) {
@@ -85,10 +85,34 @@ public final class ParentListSetup {
         return null;
     }
 
-    /** The command line for this jar and Java, ready to paste. */
+    /** Where the admin copy goes. */
+    static Path adminCopy() throws Exception {
+        Path jar = ownJar();
+        return programFiles().resolve("VCC Workbench").resolve(jar == null ? "vcc-workbench.jar" : jar.getFileName().toString());
+    }
+
+    /** A full command for PowerShell (the usual Windows 11 terminal; "&" runs a quoted path). */
+    static String command(Path root, Path jar, String mode) throws Exception {
+        String sha = ownJarSha().isEmpty() ? "<checksum>" : ownJarSha();
+        return "& \"" + Path.of(System.getProperty("java.home"), "bin", "java.exe") + "\" -jar \"" + jar + "\" --root \"" + root + "\" --parent-list " + mode
+                + (mode.equals("plan") ? "" : " --expect-sha256 " + sha);
+    }
+
     static String command(Path root, String mode) throws Exception {
         Path jar = ownJar();
-        return "\"" + Path.of(System.getProperty("java.home"), "bin", "java.exe") + "\" -jar \"" + (jar == null ? "vcc-workbench.jar" : jar) + "\" --root \"" + root + "\" --parent-list " + mode;
+        return command(root, jar == null ? Path.of("vcc-workbench.jar") : jar, mode);
+    }
+
+    /** The exact steps for Sean, for PowerShell. */
+    static String steps(Path root) throws Exception {
+        Path copy = adminCopy();
+        return "  See exactly what changes (changes nothing, normal PowerShell):\n    " + command(root, "plan") + "\n"
+                + "  Apply, in PowerShell opened as administrator, one step at a time:\n"
+                + "    1. New-Item -ItemType Directory -Force \"" + copy.getParent() + "\"; Copy-Item \"" + (ownJar() == null ? "vcc-workbench.jar" : ownJar()) + "\" \"" + copy + "\"\n"
+                + "    2. certutil -hashfile \"" + copy + "\" SHA256      (compare with the checksum you were given, not with this text)\n"
+                + "    3. " + command(root, copy, "grant") + "\n"
+                + "  Undo, in PowerShell opened as administrator:\n    " + command(root, copy, "revoke") + "\n"
+                + "  If either stops partway, run the first command again to see where things stand.";
     }
 
     public static String run(String mode, Path root, Path grantsFile, boolean elevated) throws Throwable {
@@ -112,15 +136,20 @@ public final class ParentListSetup {
                             .append("  now:   ").append(now).append('\n')
                             .append("  after: ").append(ParentAcl.withAce(now, cap)).append('\n');
                 }
-                b.append("\nUndo at any time, in an administrator terminal, from the same Program Files copy used for grant:\n  --parent-list revoke --expect-sha256 ")
-                        .append(ownJarSha().isEmpty() ? "<checksum>" : ownJarSha()).append("\n  (removes exactly this entry; other permission changes made since are kept)");
+                b.append('\n').append(steps(root)).append("\nUndo removes exactly this entry; other permission changes made since are kept.");
             }
             case "grant" -> {
                 if (!elevated) throw new WorkbenchException("grant needs an administrator terminal (it changes C:\\ and C:\\Users).");
                 checkElevatedCopy(expectSha);
                 boolean all = true;
                 for (Path p : parents(root)) {
-                    boolean ok = ParentAcl.grant(p, cap, backups);
+                    boolean ok;
+                    try {
+                        ok = ParentAcl.grant(p, cap, backups);
+                    } catch (Throwable t) {
+                        ok = false;
+                        b.append(t.getMessage()).append('\n');
+                    }
                     all &= ok;
                     b.append(ok ? "OK   " : "FAIL ").append(p).append('\n');
                 }

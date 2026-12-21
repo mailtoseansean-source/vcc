@@ -812,7 +812,7 @@ public final class WorkbenchTools {
         Build build = builds.get(job.id());
         if (build != null && job.state() == Job.State.DONE) {
             // Copied by the job's own thread, before its sandbox is free for another build.
-            boolean done = runner.awaitReleased(job, Duration.ofSeconds(50));
+            boolean done = runner.awaitReleased(job, Duration.ofSeconds(10));
             b.append(done ? organized.getOrDefault(job.id(), "No outputs were copied.\n") : "Outputs are still being copied; call job_status again.\n");
         }
         else if (build != null) b.append("Nothing filed in builds/: only successful builds are.\n");

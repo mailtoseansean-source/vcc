@@ -236,6 +236,24 @@ final class WinProc implements Proc {
         }
     }
 
+    private volatile boolean allGone;
+
+    @Override public boolean allGone() {
+        return allGone;
+    }
+
+    /** Processes Windows still counts in the job, or -1 if it can't say. */
+    private int activeProcesses() {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment acc = a.allocate(ACCOUNTING_SIZE, 8);
+            if ((int) QueryInformationJobObject.invoke(st, job, JobObjectBasicAccountingInformation, acc, (int) ACCOUNTING_SIZE, MemorySegment.NULL) == 0) return -1;
+            return acc.get(JAVA_INT, 40);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     private String readStats() {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
@@ -260,6 +278,14 @@ final class WinProc implements Proc {
         try {
             if (closed) return;
             finalStats = readStats();
+            for (int i = 0; i < 200 && !(allGone = activeProcesses() == 0); i++) { // ending a process takes a moment; at most 10 s
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
             closed = true;
             closeQuietly(job); // KILL_ON_JOB_CLOSE: anything still in the job ends here
             closeQuietly(process);

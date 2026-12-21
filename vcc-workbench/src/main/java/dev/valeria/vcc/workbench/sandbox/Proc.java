@@ -34,6 +34,11 @@ public interface Proc extends AutoCloseable {
         return java.util.List.of();
     }
 
+    /** After close(): true once every process of the job is confirmed gone. */
+    default boolean allGone() {
+        return true;
+    }
+
     /** Peak memory and similar facts, or "" if unknown. */
     default String stats() {
         return "";

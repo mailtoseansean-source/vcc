@@ -75,12 +75,7 @@ public final class WinSandboxLauncher implements Launcher {
             List<Path> missing = ParentListSetup.missing(ws, parentListSid());
             if (missing.isEmpty()) return "";
             return "One-time step needed for " + missing + ": sandboxes may list folder names (not open files) there. Nothing sandboxed starts until then.\n"
-                    + "  See exactly what changes (changes nothing, normal terminal): " + ParentListSetup.command(ws, "plan") + "\n"
-                    + "  Apply (Claude gives you these steps one at a time):\n"
-                    + "    1. In an administrator terminal, copy the jar to C:\\Program Files\\VCC Workbench\\ (only admins can change files there).\n"
-                    + "    2. Check that copy with Windows itself: certutil -hashfile <copy> SHA256. Compare it with the checksum you were given.\n"
-                    + "    3. Run from that copy: ... --parent-list grant --expect-sha256 <checksum>\n"
-                    + "  Undo, in an administrator terminal, from the same copy: ... --parent-list revoke --expect-sha256 <checksum>";
+                    + ParentListSetup.steps(ws);
         } catch (Throwable t) {
             return "Couldn't check the parent folders: " + t.getMessage();
         }

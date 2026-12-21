@@ -617,6 +617,23 @@ public class WinSandboxTest {
         assertTrue(before, before.contains("no new writable folder"));
     }
 
+    @Test public void closingAJobConfirmsEveryProcessIsGone() throws Exception {
+        Proc p = start(false, new Limits(1024, 100, 8), List.of(), "sleep", "60000");
+        assertFalse(p.allGone());
+        p.close();
+        assertTrue(p.allGone());
+    }
+
+    /** The printed plan command must work when pasted into PowerShell. */
+    @Test public void thePrintedPlanCommandParsesInPowerShell() throws Exception {
+        String cmd = ParentListSetup.command(ws, "plan");
+        assertTrue(cmd, cmd.startsWith("& \""));
+        Process ps = new ProcessBuilder("powershell", "-NoProfile", "-Command", cmd.replaceAll("-jar .*", "-version")).redirectErrorStream(true).start();
+        String out = new String(ps.getInputStream().readAllBytes());
+        assertEquals(out, 0, ps.waitFor());
+        assertTrue(ParentListSetup.steps(ws).contains("--parent-list revoke --expect-sha256"));
+    }
+
     @Test public void theAdminStepRefusesUnsafeWaysToRunIt() {
         Path pf = Path.of("C:\\Program Files"), jar = pf.resolve("VCC Workbench\\w.jar"), java = pf.resolve("Java\\jdk");
         String sha = "ab".repeat(32);

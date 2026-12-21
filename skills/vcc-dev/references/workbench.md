@@ -58,7 +58,7 @@ clipboard or other windows), clean environment. The helper checks: Allow windows
 - C:\, C:\Users and C:\Users\mailt need one list-only entry each (the helper never changes them by itself) for the sandbox capability, from an admin terminal. The admin
   command only runs from a copy under Program Files whose SHA-256 matches the one from CI:
   `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.1.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
-  `plan` (no admin, changes nothing) shows before/after; `revoke` undoes it.
+  `plan` (no admin, PowerShell line starts with &, changes nothing) shows before/after; `revoke` undoes it.
   Always show Sean `plan` output and the revoke command before asking. Never run it for him.
 - The admin command also needs Java under Program Files and a terminal without JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
   _JAVA_OPTIONS or CLASSPATH set.

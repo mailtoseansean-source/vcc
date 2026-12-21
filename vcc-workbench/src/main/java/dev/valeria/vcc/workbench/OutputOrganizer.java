@@ -133,24 +133,30 @@ public final class OutputOrganizer {
             return false;
         }
         long limit = Math.min(maxSize, MAX_TOTAL - b.bytes);
-        try (InputStream in = Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
-             OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-            byte[] buf = new byte[64 * 1024];
-            long copied = 0;
-            for (int n; (n = in.read(buf)) > 0; ) {
-                copied += n;
-                if (copied > limit) {
-                    out.close();
-                    Files.deleteIfExists(target);
-                    b.skipped++;
-                    return false; // the file grew while being copied
+        // Written under another name first, so a copy cut short (Claude closed, disk full) never looks like a finished jar.
+        Path part = target.resolveSibling(target.getFileName() + ".part");
+        long copied = 0;
+        try {
+            try (InputStream in = Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                 OutputStream out = Files.newOutputStream(part, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                byte[] buf = new byte[64 * 1024];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    copied += n;
+                    if (copied > limit) break; // the file grew while being copied
+                    out.write(buf, 0, n);
                 }
-                out.write(buf, 0, n);
             }
-            b.bytes += copied;
-            b.files++;
-            return true;
+            if (copied > limit) {
+                b.skipped++;
+                return false;
+            }
+            Files.move(part, target);
+        } finally {
+            Files.deleteIfExists(part);
         }
+        b.bytes += copied;
+        b.files++;
+        return true;
     }
 
     private static int copyJars(Path project, Path libs, Path to, Instant since, Budget b) throws IOException {

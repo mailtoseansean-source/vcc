@@ -260,7 +260,10 @@ public final class JobRunner implements AutoCloseable {
                 // already closed
             }
             try {
-                if (job.afterEnd != null) job.afterEnd.accept(job);
+                if (job.afterEnd != null) {
+                    if (job.process().allGone()) job.afterEnd.accept(job);
+                    else System.err.println("[vcc-workbench] job " + job.id() + " still had processes after it was ended, so its outputs weren't touched.");
+                }
             } catch (RuntimeException e) {
                 System.err.println("[vcc-workbench] after job " + job.id() + ": " + e);
             } finally {
@@ -511,5 +514,11 @@ public final class JobRunner implements AutoCloseable {
         watcher.shutdownNow();
         disk.shutdownNow();
         for (Job j : jobs.values()) if (j.state() == Job.State.RUNNING) kill(j, Job.State.STOPPED);
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        try { // let a finished build's outputs finish copying and sandboxes clean up, within 10 s in all
+            for (Job j : jobs.values()) awaitReleased(j, Duration.ofNanos(Math.max(0, end - System.nanoTime())));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

@@ -254,4 +254,24 @@ public class JobRunnerTest {
             assertTrue(collected.get());
         }
     }
+
+    /** Closing Claude right after a build must not cut the output copy short. */
+    @Test public void closingWaitsForOutputsToBeCollected() throws Exception {
+        Path root = tmp.getRoot().toPath();
+        Path dir = tmp.newFolder("closing").toPath();
+        java.util.concurrent.atomic.AtomicBoolean collected = new java.util.concurrent.atomic.AtomicBoolean();
+        JobRunner r = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()));
+        Job j = r.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "true"), dir, Map.of(),
+                new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8), "vcc.closing", List.of(dir), List.of(), false), Duration.ofSeconds(60), job -> {
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException ignored) {
+                // test ending
+            }
+            collected.set(true);
+        });
+        j.waitFor(Duration.ofSeconds(20));
+        r.close();
+        assertTrue(collected.get());
+    }
 }
