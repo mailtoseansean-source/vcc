@@ -258,6 +258,36 @@ public class WinSandboxTest {
         assertFalse(Files.exists(docs.resolve(name)));
     }
 
+    @Test public void killIsNotBlockedByAConsoleWriteToAServerThatStoppedReading() throws Exception {
+        Proc p = start(false, new Limits(1024, 100, 8), List.of(), "sleep", "60000");
+        BufferedReader r = new BufferedReader(new InputStreamReader(p.output(), StandardCharsets.UTF_8));
+        for (String l; (l = r.readLine()) != null && !l.contains("SLEEPING"); ) { /* wait until it runs */ }
+        Thread writer = new Thread(() -> {
+            byte[] line = ("x".repeat(200) + "\n").getBytes(StandardCharsets.UTF_8);
+            try {
+                for (int i = 0; i < 10_000; i++) p.input().write(line); // ~2 MB into a pipe nobody reads
+            } catch (Exception expected) {
+                // the pipe breaks when the job is killed
+            }
+        });
+        writer.setDaemon(true);
+        writer.start();
+        Thread.sleep(1500); // the writer is now blocked on a full pipe
+        long t0 = System.nanoTime();
+        p.kill();
+        long killMs = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(p.waitFor(Duration.ofSeconds(10)));
+        r.transferTo(java.io.Writer.nullWriter());
+        long t1 = System.nanoTime();
+        p.close();
+        long closeMs = (System.nanoTime() - t1) / 1_000_000;
+        writer.join(5000);
+        System.out.println("KILL WHILE WRITE BLOCKED: kill " + killMs + " ms, close " + closeMs + " ms, writer alive " + writer.isAlive());
+        assertTrue("kill took " + killMs + " ms", killMs < 2000);
+        assertTrue("close took " + closeMs + " ms", closeMs < 5000);
+        assertFalse(writer.isAlive());
+    }
+
     // ---- fail closed ----
 
     @Test public void failsClosedWhenAGrantIsImpossible() {

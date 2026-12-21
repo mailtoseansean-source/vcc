@@ -100,6 +100,10 @@ public final class SandboxProbe {
                     out("child", "PID " + pid);
                     if (action.equals("detach")) Thread.sleep(120_000);
                 }
+                case "sleep" -> {
+                    out(action, "SLEEPING");
+                    Thread.sleep(Long.parseLong(a[1]));
+                }
                 case "resolve" -> out(action, "OK " + java.net.InetAddress.getByName(a[1]).getHostAddress());
                 case "breakaway" -> breakaway();
                 case "listen" -> {
