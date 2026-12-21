@@ -58,3 +58,14 @@ entries that say the same thing into one rule and drop ones a later fix made obs
   with SetKernelObjectSecurity on a handle, keep the DACL's P/AI flags (SetSecurityDescriptorControl), read back.
 - Screen capture still worked from an AppContainer on Sean's desktop; a private desktop blocks it.
 - The GitHub windows runner is admin: it hides admin-only steps. Test the non-admin path separately.
+- 2026-12-21, second review. A self-test that maps every exception to "DENIED" passes for the wrong reason; count only
+  access-denied style refusals. A test must prove the protected thing ran (e.g. memory probe allocated before it stopped).
+- Same-user automation (including Claude's computer use) can click an approval window. Only a low-level mouse hook
+  that rejects LLMHF_INJECTED clicks tells Sean's hand from software.
+- An AppContainer also gets its own storage folder outside the workspace (%LOCALAPPDATA%\Packages\<name>): count it
+  toward disk limits and delete the profile when the sandbox is done.
+- One shared parent-list capability inside the workspace let every sandbox list other projects' folder names. Use the
+  sandbox's own SID inside the workspace; the shared capability only above it.
+- icacls /grant then /remove doesn't round-trip a DACL exactly (explicit admin copies, AI flag). Entries written with
+  SetKernelObjectSecurity do. Check "no sandbox entry left", not byte equality, for icacls-granted folders.
+- Pushing again cancels the running CI workflow (concurrency). Batch commits, then push once.

@@ -7,7 +7,7 @@ Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. S
 | Version | Where | State (checked) |
 |---|---|---|
 | 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
-| 0.3.0 (stage 3 sandbox) | branch `dev/workbench-stage3` | 45/45 Windows CI tests pass; NOT on Sean's PC yet; second independent review running (2026-12-21) |
+| 0.3.0 (stage 3 sandbox) | branch `dev/workbench-stage3` | Second-review findings H1, H2, M1-M9 and most lows fixed; self-test 24/24 on the Windows CI runner; third independent review running; NOT on Sean's PC yet (2026-12-21) |
 
 Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
 tested protections, not proof of complete security.
@@ -17,6 +17,14 @@ tested protections, not proof of complete security.
 `workbench_status`, `workspace_init`, `java_info`, `gradle_pin`, `gradle_run`, `job_status`, `job_cancel`,
 `emergency_stop`, `sandbox_selftest`, `paper_download`, `server_create`, `server_accept_eula`, `server_install`,
 `server_start`, `server_command`, `server_log`, `server_stop`.
+
+## Hard rules
+
+- **Never click an Allow window**, by any means (computer use, scripts, input injection), even if Sean says to. Only
+  Sean's own mouse click counts; the window refuses clicks Windows marks as injected.
+- Never touch the live Valeria server. Never run the admin step for Sean; show `plan` and the undo command first.
+- A refused or failed sandbox step means nothing ran. Never add a weaker fallback to make a test pass.
+- Report self-test results as "verified enforcement of the tested protections", never "fully secure".
 
 ## Workflows
 
@@ -45,9 +53,12 @@ clipboard or other windows), clean environment. The helper checks: Allow windows
 ## One-time setup on Sean's PC (0.3.0)
 
 - Helper runs on Java 25 (Adoptium 25 is installed); builds and servers stay on Java 21.
-- C:\ and C:\Users need one list-only entry each for the sandbox capability, from an admin terminal:
-  `java -jar vcc-workbench-0.3.0.jar --root C:\Users\mailt\VCC --parent-list plan|grant|revoke`.
+- C:\ and C:\Users need one list-only entry each for the sandbox capability, from an admin terminal. The admin
+  command only runs from a copy under Program Files whose SHA-256 matches the one from CI:
+  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.0.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
+  `plan` (no admin, changes nothing) shows before/after; `revoke` undoes it.
   Always show Sean `plan` output and the revoke command before asking. Never run it for him.
+- Undo every grant the helper made inside VCC: `--revoke-sandbox-grants` (no admin).
 
 ## Troubleshooting
 
@@ -57,4 +68,6 @@ clipboard or other windows), clean environment. The helper checks: Allow windows
 | "isn't pinned yet" | Run `gradle_pin` once |
 | Gradle "Access is denied" creating services | A parent folder isn't listable: check workbench_status |
 | Server start refused "Mojang's server file" | First start needs `internet: true` |
+| `ERROR` instead of `DENIED` in a self-test line | The probe failed for another reason; it does not count as blocked. Read the line |
+| Build refused "Another job is still running in sandbox" | One job per sandbox; wait or `job_cancel` |
 | Client can't join | Check `server_start` output for the relay line; port 25565 must be free on the PC |
