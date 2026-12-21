@@ -128,7 +128,15 @@ public final class PhysicalClickGuard {
         int dx = downX, dy = downY, ux = upX, uy = upY;
         downAt = 0;
         upAt = 0;
-        if (!ok) return false;
+        return ok && landedOn(windowTitle, dx, dy, ux, uy, button, scale);
+    }
+
+    /** For tests: position check only, for the last click seen (it says nothing about who made the click). */
+    static boolean lastClickLandedOn(String windowTitle, java.awt.Rectangle button, double scale) {
+        return landedOn(windowTitle, downX, downY, upX, upY, button, scale);
+    }
+
+    private static boolean landedOn(String windowTitle, int dx, int dy, int ux, int uy, java.awt.Rectangle button, double scale) {
         try (Arena a = Arena.ofConfined()) {
             byte[] tb = (windowTitle + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
             MemorySegment title = a.allocate(tb.length, 2);
