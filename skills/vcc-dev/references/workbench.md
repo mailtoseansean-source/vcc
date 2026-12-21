@@ -7,7 +7,7 @@ Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. S
 | Version | Where | State (checked) |
 |---|---|---|
 | 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
-| 0.3.0 (stage 3 sandbox) | branch `dev/workbench-stage3` | Second-review findings H1, H2, M1-M9 and most lows fixed; self-test 24/24 on the Windows CI runner; third independent review running; NOT on Sean's PC yet (2026-12-21) |
+| 0.3.0 (stage 3 sandbox) | branch `dev/workbench-stage3` | Three independent reviews; findings fixed; 53/53 Windows CI tests, self-test 24/24 there; NOT on Sean's PC yet, waiting for his approval (2026-12-21) |
 
 Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
 tested protections, not proof of complete security.
@@ -21,7 +21,8 @@ tested protections, not proof of complete security.
 ## Hard rules
 
 - **Never click an Allow window**, by any means (computer use, scripts, input injection), even if Sean says to. Only
-  Sean's own mouse click counts; the window refuses clicks Windows marks as injected.
+  Sean's own mouse click on the button counts; injected and posted clicks are refused. Approvals don't protect against
+  a program already running as Sean (it could edit approvals.json); say so if asked.
 - Never touch the live Valeria server. Never run the admin step for Sean; show `plan` and the undo command first.
 - A refused or failed sandbox step means nothing ran. Never add a weaker fallback to make a test pass.
 - Report self-test results as "verified enforcement of the tested protections", never "fully secure".
@@ -58,6 +59,8 @@ clipboard or other windows), clean environment. The helper checks: Allow windows
   `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.0.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
   `plan` (no admin, changes nothing) shows before/after; `revoke` undoes it.
   Always show Sean `plan` output and the revoke command before asking. Never run it for him.
+- The admin command also needs Java under Program Files and a terminal without JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+  _JAVA_OPTIONS or CLASSPATH set.
 - Undo every grant the helper made inside VCC: `--revoke-sandbox-grants` (no admin).
 
 ## Troubleshooting

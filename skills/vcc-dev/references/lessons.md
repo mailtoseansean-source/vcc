@@ -69,3 +69,8 @@ entries that say the same thing into one rule and drop ones a later fix made obs
 - icacls /grant then /remove doesn't round-trip a DACL exactly (explicit admin copies, AI flag). Entries written with
   SetKernelObjectSecurity do. Check "no sandbox entry left", not byte equality, for icacls-granted folders.
 - Pushing again cancels the running CI workflow (concurrency). Batch commits, then push once.
+- 2026-12-21, third review. On Windows Java reports a junction as isDirectory AND isOther, not isSymbolicLink:
+  Files.walk, Files.list recursion and deleteTree walk straight through it. Use Links.isPlainDir/plainFiles/deleteTree.
+- A global "last click was real" check is beaten by PostMessage after any real click. Tie the hook's point to the button.
+- Reserve a sandbox before hashing what will run in it, and hold it until the launch.
+- For permission changes keep one handle for read, change, check and undo, and compare GetFinalPathNameByHandleW.
