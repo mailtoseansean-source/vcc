@@ -295,12 +295,14 @@ public final class WorkbenchTools {
         if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
         // Gradle's file watching can't watch a drive letter made for the sandbox ("not a subdirectory of the root").
         cmd.add("--no-watch-fs");
+        // Gradle's native helpers (JNA, native-platform) don't work on that drive letter either; plain Java works.
+        cmd.add("-Dorg.gradle.native=false");
         Job job;
         try {
             Path[] own = sandboxFolders(box);
             job = runner.start("gradle", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, project, Map.of(
                     "JAVA_HOME", java.get().toString(),
-                    "GRADLE_OPTS", "-Xmx256m",
+                    "GRADLE_OPTS", "-Xmx256m -Dorg.gradle.native=false",
                     "GRADLE_USER_HOME", gradleHome.toString(),
                     // Default heap cap for every JVM the build starts (test workers, compilers, game runs). A build script can still raise it,
                     // but the job's hard memory limit still holds. user.home points into the sandbox.
