@@ -39,10 +39,12 @@ public final class WinSandboxLauncher implements Launcher {
 
     /**
      * Sandboxed processes run on their own desktop, never the one Sean sees, so they can't capture his screen or
-     * see his windows. Only SYSTEM, administrators, the interactive user and AppContainers may use it; it is
+     * see his windows. Only SYSTEM, administrators, the interactive user and VCC sandboxes may use it; it is
      * labelled low integrity so AppContainer processes can draw on it. The handle stays open for the helper's life.
      */
-    static final String DESKTOP = "vcc-sandbox";
+    // A fresh random name each time: CreateDesktopW opens an existing desktop of the same name and ignores our
+    // permissions, so a name another program could guess and create first must not be used.
+    private final String desktopName = "vcc-sandbox-" + new java.math.BigInteger(128, new java.security.SecureRandom()).toString(16);
     private MemorySegment desktop;
     /** Tests only: extra capability SIDs to add (for example to try loopback rules). */
     List<String> extraCapabilities = List.of();
@@ -145,7 +147,7 @@ public final class WinSandboxLauncher implements Launcher {
                 MemorySegment sa = a.allocate(SECURITY_ATTRIBUTES_SIZE, 8);
                 sa.set(JAVA_INT, 0, (int) SECURITY_ATTRIBUTES_SIZE);
                 sa.set(ADDRESS, 8, sd);
-                MemorySegment h = (MemorySegment) CreateDesktopW.invoke(st, wstr(a, DESKTOP), MemorySegment.NULL, MemorySegment.NULL, 0, 0x10000000, sa);
+                MemorySegment h = (MemorySegment) CreateDesktopW.invoke(st, wstr(a, desktopName), MemorySegment.NULL, MemorySegment.NULL, 0, 0x10000000, sa);
                 if (isNull(h)) throw fail("CreateDesktopW", lastError(st));
                 desktop = h;
             } finally {
@@ -337,7 +339,7 @@ public final class WinSandboxLauncher implements Launcher {
                 si.set(JAVA_INT, 0, (int) STARTUPINFOEXW_SIZE);
                 si.set(JAVA_INT, SI_FLAGS, STARTF_USESTDHANDLES);
                 ensureDesktop();
-                si.set(ADDRESS, 16, wstr(a, "WinSta0\\" + DESKTOP)); // lpDesktop
+                si.set(ADDRESS, 16, wstr(a, "WinSta0\\" + desktopName)); // lpDesktop
                 si.set(ADDRESS, SI_STDIN, inRead);
                 si.set(ADDRESS, SI_STDOUT, outWrite);
                 si.set(ADDRESS, SI_STDERR, outWrite);

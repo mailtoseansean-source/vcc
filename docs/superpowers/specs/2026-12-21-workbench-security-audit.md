@@ -2,19 +2,19 @@
 
 Scope: the unsandboxed helper (`vcc-workbench.jar`, Java 25, Sean's account) as the boundary between Claude, the sandboxed jobs and Sean's PC. Passing tests mean the tested protections were enforced in those tests, on that machine. They don't prove complete security. Nothing here counts as verified on Sean's PC until `sandbox_selftest` passes there.
 
-Revised after the second independent review (findings H1, H2, M1-M9, L1-L10). Where this document earlier claimed more than the code did, the claim is corrected below and the change is noted.
+Revised after the second (H1, H2, M1-M9, L1-L10) and third independent reviews. Where this document earlier claimed more than the code did, the claim is corrected below and the change is noted.
 
 ## Enforcement vs permission checks
 
 | Protection | Kind |
 |---|---|
-| Files only in granted folders (plus listing names in their parent folders); no HKCU; network off unless allowed | Enforced by Windows (AppContainer). Tested by probes on the CI runner; Sean's PC still to test |
+| Files only in granted folders (plus listing names in their parent folders); Sean's registry (one test key under HKCU\Software checked; keys Windows opens to every app were not surveyed); network off unless allowed | Enforced by Windows (AppContainer). Tested by probes on the CI runner; Sean's PC still to test |
 | Clipboard, screen capture, other windows | Enforced by Windows: the private desktop (only VCC sandboxes may use it) plus job UI limits. Screen capture is blocked only because of the private desktop; on the normal desktop it was not |
 | Memory, CPU, process count, no breakaway, kill on stop/close/helper death | Enforced by Windows (Job Object), limits read back after setting |
 | Clean environment block | Enforced by construction (the child only ever gets the block the helper builds) |
 | Process starts only after limits, job assignment and token checks pass | Enforced by the launch order (suspended until verified) |
 | Disk limit per job, 2 GB free-space floor, log size caps | Helper check every 20 s, not Windows (no per-folder quota without admin). A job can overshoot between checks. NTFS alternate data streams are not counted; the free-space floor still stops every job |
-| Allow windows | Helper permission check. Allow accepts only a mouse click that Windows does not flag as injected (low-level hook). Keyboard can't press it. A program that can send hardware-level input (a driver) could still fake one |
+| Allow windows | Helper permission check. Allow needs a mouse press and release that a low-level hook saw, that Windows does not flag as injected, both on the Allow button itself with no other window over it, each click used once. Keyboard, SendInput and posted window messages don't count. **It is not protection against a program already running as Sean:** such a program can edit `~/.vcc/workbench/approvals.json` or replace the helper. Sandboxed jobs can't reach either |
 | Approval binding (scripts, tasks, flags, internet, sandbox, writes, helper jar SHA-256), task/flag allowlists, server.properties checks, plugins only from builds/ | Helper permission checks |
 
 ## Inputs the helper treats as untrusted
@@ -39,7 +39,7 @@ It runs as Sean, never elevated (refuses to start elevated). It can read and wri
 
 Supply chain of the helper's own build: the Gradle distribution is pinned by SHA-256 in `gradle-wrapper.properties`, and every downloaded dependency by SHA-256 in `gradle/verification-metadata.xml` (generated on Linux and Windows, which agreed). Jars that Fabric Loom generates locally (remapped and merged Minecraft and Fabric API jars) differ by OS, so they are trusted by rule; their inputs are verified.
 
-Builds run with `--offline` unless Sean allows internet for that run. Each build re-checks the cached Gradle zip against the pinned SHA-256 and unpacks it fresh, so an earlier build can't leave a modified Gradle behind. Only one job runs per sandbox at a time, so a build can't change files while another run of the same project is being checked and started.
+Builds run with `--offline` unless Sean allows internet for that run. Each build re-checks the cached Gradle zip against the pinned SHA-256 and unpacks it fresh, so an earlier build can't leave a modified Gradle behind. The sandbox is reserved before the build scripts are hashed and stays reserved until the build has started, so no other job there can change files between the check, the Allow window and the launch.
 
 Residual risks:
 - A bug in the helper's handling of untrusted files or output would run with Sean's rights. Mitigation: small surface, size caps, no parsing beyond line splitting, properties and two YAML flags.
@@ -49,7 +49,10 @@ Residual risks:
 ## Filesystem races (links, junctions, hard links)
 
 - From inside the sandbox (probes on the CI runner): making a junction to the home folder is refused, or if made, reading through it is denied; hard links to Sean's files are refused; symlinks need a privilege the sandbox lacks.
-- From the helper: every read or write into sandbox-writable folders checks each folder on the path and opens the file NOFOLLOW_LINKS. Permission reads and changes open each folder itself (FILE_FLAG_OPEN_REPARSE_POINT) and refuse junctions and links.
+- From the helper: reads and writes of single files in sandbox-writable folders check each folder on the path and open the file NOFOLLOW_LINKS. Folder walks (disk count, build fingerprint, Gradle cleanup) never enter a link or junction; cleanup deletes the link itself.
+- Folder grants check that the folder, and every folder above it inside VCC, is real, then run icacls, which would follow a junction swapped in after that check.
+- Parent-folder entries (ParentAcl) use one handle for read, change, check and undo, refuse junctions, and ask Windows for the handle's real path, so a swapped folder higher up is caught.
+- Remaining gap: for single files and icacls grants, a folder in the middle of the path could be swapped for a junction between check and use. Windows lets a sandbox make a junction only to a place that same sandbox can already write, which limits the reach; that is a Windows rule, not a check in this code. Only one job runs per sandbox, and checks before a launch happen while none runs.
 - Not covered: Windows redirection guard (L5) isn't turned on; the checks above don't depend on it.
 
 ## What persists on the PC, and how to remove it
@@ -58,9 +61,9 @@ Residual risks:
 |---|---|---|
 | AppContainer profiles (vcc.build.*, vcc.server.*, vcc.selftest, vcc.probe.*) | HKCU\Software\Classes\Local Settings\...\AppContainer\Mappings, %LOCALAPPDATA%\Packages\<name> | Deleted by the helper when a sandbox's last job ends and at every helper start (for leftovers after a crash). The storage folder counts toward the job's disk limit while it runs |
 | Folder grants (a sandbox's SID on its own folders) | ACLs inside VCC, plus read-only grants on the JDK folder | Every entry the helper adds is recorded first in `~/.vcc/workbench/granted.tsv`; `--revoke-sandbox-grants` removes them all. icacls may leave explicit copies of the SYSTEM/Administrators/owner entries on granted folders; no sandbox entry remains (tested) |
-| Parent-list entries | Inside VCC: one entry per sandbox SID (one sandbox can't list another's folder names). Outside VCC: the shared capability "vccworkbenchparentlist" on C:\Users\mailt, C:\Users, C:\ | Inside: `--revoke-sandbox-grants`. Outside: `--parent-list revoke` (C:\ and C:\Users need an admin terminal). A backup of the previous permissions is written as a new file for every change |
-| One-time admin step | C:\ and C:\Users | Runs only from a copy of the helper under Program Files whose SHA-256 matches `--expect-sha256`; prints the jar SHA-256; backups kept next to that admin-only copy. `plan` changes nothing and shows before/after |
-| Private desktop "vcc-sandbox" | memory only | Gone when the helper exits |
+| Parent-list entries | Inside VCC: one entry per sandbox SID (a sandbox can list names in the folders above its own, such as VCC\plugins, so it can see which projects exist; it can't list or read inside another project). Outside VCC: the shared capability "vccworkbenchparentlist" on C:\Users\mailt, C:\Users, C:\ | Inside: `--revoke-sandbox-grants`. Outside: `--parent-list revoke` (C:\ and C:\Users need an admin terminal). A backup of the previous permissions is written as a new file for every change |
+| One-time admin step | C:\ and C:\Users | Runs only from a copy of the helper under Program Files whose SHA-256 matches `--expect-sha256`; prints the jar SHA-256; the Java running it must also be under Program Files, and it refuses if Java option variables or agents are set (an agent loaded before the check could still defeat it, so use a fresh admin terminal). `--revoke-sandbox-grants` refuses to run as administrator; backups kept next to that admin-only copy. `plan` changes nothing and shows before/after |
+| Private desktop "vcc-sandbox-<random>" | memory only | Gone when the helper exits |
 | Job objects | memory only | Gone when the helper exits; everything in them is killed |
 | Logs | VCC\logs | Bounded: job logs ≤ 300 files / 1 GB; daily logs 50 MB each, 30 days |
 

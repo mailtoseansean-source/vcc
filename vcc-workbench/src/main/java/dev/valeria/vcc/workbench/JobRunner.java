@@ -115,6 +115,52 @@ public final class JobRunner implements AutoCloseable {
         return start(kind, testSpec(command, dir, env), limit, true);
     }
 
+    /** Keeps a sandbox free of other jobs until closed. Empty until reserve() fills it. */
+    public static final class Hold implements AutoCloseable {
+        private JobRunner runner;
+        private String sandbox;
+
+        @Override public void close() {
+            JobRunner r = runner;
+            if (r == null) return;
+            runner = null;
+            synchronized (r) {
+                r.reserved.remove(sandbox, this);
+            }
+        }
+    }
+
+    private final java.util.Map<String, Hold> reserved = new java.util.HashMap<>(); // guarded by this
+
+    /**
+     * Claims a sandbox before its files are read for approval. Refused while a job is running there or another
+     * request holds it. A job that just ended counts until its last process is gone and its sandbox is released.
+     */
+    public synchronized void reserve(String sandbox, Hold hold) throws WorkbenchException, InterruptedException {
+        if (reserved.containsKey(sandbox)) {
+            throw new WorkbenchException("Another request for sandbox " + sandbox + " is being checked or approved right now. Wait for it to finish.");
+        }
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        for (Job other; (other = unreleased(sandbox)) != null; ) {
+            long left = (end - System.nanoTime()) / 1_000_000;
+            if (other.state() == Job.State.RUNNING || left <= 0) {
+                throw new WorkbenchException("Another job (" + other.id() + ") is still running in sandbox " + sandbox + ". Wait for it or cancel it first.");
+            }
+            wait(left);
+            if (reserved.containsKey(sandbox)) {
+                throw new WorkbenchException("Another request for sandbox " + sandbox + " is being checked or approved right now. Wait for it to finish.");
+            }
+        }
+        hold.runner = this;
+        hold.sandbox = sandbox;
+        reserved.put(sandbox, hold);
+    }
+
+    private Job unreleased(String sandbox) {
+        for (Job j : jobs.values()) if (sandbox.equals(j.sandbox) && !j.released) return j;
+        return null;
+    }
+
     private synchronized Job start(String kind, LaunchSpec spec, Duration limit, boolean console)
             throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
@@ -171,15 +217,18 @@ public final class JobRunner implements AutoCloseable {
      * Synchronized with start(), so a new job in the same sandbox can't start halfway through a release.
      */
     private synchronized void releaseIfIdle(Job ended) {
-        String sandbox = ended.sandbox;
-        if (sandbox == null || sandbox.isEmpty()) return;
-        for (Job other : jobs.values()) {
-            if (other != ended && sandbox.equals(other.sandbox) && other.state() == Job.State.RUNNING) return;
-        }
         try {
+            String sandbox = ended.sandbox;
+            if (sandbox == null || sandbox.isEmpty()) return;
+            for (Job other : jobs.values()) {
+                if (other != ended && sandbox.equals(other.sandbox) && !other.released) return;
+            }
             launcher.release(sandbox);
         } catch (RuntimeException e) {
-            System.err.println("[vcc-workbench] couldn't release sandbox " + sandbox + ": " + e.getMessage());
+            System.err.println("[vcc-workbench] couldn't release sandbox " + ended.sandbox + ": " + e.getMessage());
+        } finally {
+            ended.released = true;
+            notifyAll();
         }
     }
 

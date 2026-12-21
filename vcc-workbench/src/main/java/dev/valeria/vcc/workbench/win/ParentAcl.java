@@ -41,28 +41,32 @@ final class ParentAcl {
             MemorySegment st = a.allocate(CAPTURE);
             MemorySegment h = open(a, st, folder, READ_CONTROL);
             try {
-                MemorySegment psd = a.allocate(ADDRESS);
-                int err = (int) GetSecurityInfo.invoke(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, MemorySegment.NULL, MemorySegment.NULL,
-                        MemorySegment.NULL, MemorySegment.NULL, psd);
-                if (err != 0) throw fail("GetSecurityInfo(" + folder + ")", err);
-                MemorySegment sd = psd.get(ADDRESS, 0);
-                try {
-                    MemorySegment str = a.allocate(ADDRESS);
-                    if ((int) ConvertSecurityDescriptorToStringSecurityDescriptorW.invoke(st, sd, 1, DACL_SECURITY_INFORMATION, str, MemorySegment.NULL) == 0) {
-                        throw fail("ConvertSecurityDescriptorToStringSecurityDescriptorW", lastError(st));
-                    }
-                    MemorySegment s = str.get(ADDRESS, 0);
-                    try {
-                        return readWstr(s);
-                    } finally {
-                        MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, s);
-                    }
-                } finally {
-                    MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
-                }
+                return readH(a, st, h, folder);
             } finally {
                 closeQuietly(h);
             }
+        }
+    }
+
+    private static String readH(Arena a, MemorySegment st, MemorySegment h, Path folder) throws Throwable {
+        MemorySegment psd = a.allocate(ADDRESS);
+        int err = (int) GetSecurityInfo.invoke(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, MemorySegment.NULL, MemorySegment.NULL,
+                MemorySegment.NULL, MemorySegment.NULL, psd);
+        if (err != 0) throw fail("GetSecurityInfo(" + folder + ")", err);
+        MemorySegment sd = psd.get(ADDRESS, 0);
+        try {
+            MemorySegment str = a.allocate(ADDRESS);
+            if ((int) ConvertSecurityDescriptorToStringSecurityDescriptorW.invoke(st, sd, 1, DACL_SECURITY_INFORMATION, str, MemorySegment.NULL) == 0) {
+                throw fail("ConvertSecurityDescriptorToStringSecurityDescriptorW", lastError(st));
+            }
+            MemorySegment s = str.get(ADDRESS, 0);
+            try {
+                return readWstr(s);
+            } finally {
+                MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, s);
+            }
+        } finally {
+            MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
         }
     }
 
@@ -86,12 +90,42 @@ final class ParentAcl {
             closeQuietly(h);
             throw new dev.valeria.vcc.workbench.WorkbenchException(folder + " is a junction, link or not a plain folder, so the helper won't read or change its permissions.");
         }
+        // The flag above only covers the last part of the path. Ask Windows which folder this handle really is, so a
+        // folder higher up that was swapped for a junction is caught too.
+        MemorySegment buf = a.allocate(2 * 1024, 2);
+        int n = (int) GetFinalPathNameByHandleW.invoke(st, h, buf, 1024, 0);
+        if (n <= 0 || n >= 1024) {
+            int err = lastError(st);
+            closeQuietly(h);
+            throw fail("GetFinalPathNameByHandleW(" + folder + ")", err);
+        }
+        String real = readWstr(buf);
+        if (real.startsWith("\\\\?\\")) real = real.substring(4);
+        if (!stripSlash(real).equalsIgnoreCase(stripSlash(folder.toAbsolutePath().normalize().toString()))) {
+            closeQuietly(h);
+            throw new dev.valeria.vcc.workbench.WorkbenchException(folder + " actually opened as " + real + " (a folder on the way may be a junction), so its permissions weren't touched.");
+        }
         return h;
+    }
+
+    private static String stripSlash(String p) {
+        return p.endsWith("\\") && p.length() > 3 ? p.substring(0, p.length() - 1) : p;
     }
 
     static void write(Path folder, String sddl) throws Throwable {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
+            try {
+                writeH(a, st, h, folder, sddl);
+            } finally {
+                closeQuietly(h);
+            }
+        }
+    }
+
+    private static void writeH(Arena a, MemorySegment st, MemorySegment h, Path folder, String sddl) throws Throwable {
+        {
             MemorySegment psd = a.allocate(ADDRESS);
             if ((int) ConvertStringSecurityDescriptorToSecurityDescriptorW.invoke(st, wstr(a, sddl), 1, psd, MemorySegment.NULL) == 0) {
                 throw fail("ConvertStringSecurityDescriptorToSecurityDescriptorW", lastError(st));
@@ -106,13 +140,8 @@ final class ParentAcl {
                 short mask = (short) (SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ | SE_DACL_PROTECTED);
                 if ((int) SetSecurityDescriptorControl.invoke(st, sd, mask, bits) == 0) throw fail("SetSecurityDescriptorControl", lastError(st));
                 int info = DACL_SECURITY_INFORMATION | (prot ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
-                MemorySegment h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
-                try {
-                    if ((int) SetKernelObjectSecurity.invoke(st, h, info, sd) == 0) {
-                        throw fail("SetKernelObjectSecurity(" + folder + ")", lastError(st));
-                    }
-                } finally {
-                    closeQuietly(h);
+                if ((int) SetKernelObjectSecurity.invoke(st, h, info, sd) == 0) {
+                    throw fail("SetKernelObjectSecurity(" + folder + ")", lastError(st));
                 }
             } finally {
                 MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
@@ -183,39 +212,57 @@ final class ParentAcl {
      * Returns false (changing nothing) when Windows says Sean isn't allowed to change this folder.
      */
     static boolean grant(Path folder, String capSid, Path backupDir) throws Throwable {
-        String before = read(folder);
-        if (has(before, capSid)) return true;
-        String after = withAce(before, capSid);
-        Files.createDirectories(backupDir);
-        // A new file for every change (never reused, never through a link), so the backup always matches what was there just before.
-        Path backup = backupDir.resolve(backupName(folder) + "." + System.currentTimeMillis() + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
-        Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
-                java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-        try {
-            write(folder, after);
-        } catch (WinError e) {
-            if (e.code == ERROR_ACCESS_DENIED) return false;
-            throw e;
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment h;
+            try {
+                h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
+            } catch (WinError e) {
+                if (e.code == ERROR_ACCESS_DENIED) return false; // Sean may not change this folder: an admin step
+                throw e;
+            }
+            // One handle for read, change, check and undo: the folder can't be swapped between the steps.
+            try {
+                String before = readH(a, st, h, folder);
+                if (has(before, capSid)) return true;
+                String after = withAce(before, capSid);
+                Files.createDirectories(backupDir);
+                // A new file for every change (never reused, never through a link), so the backup always matches what was there just before.
+                Path backup = backupDir.resolve(backupName(folder) + "." + System.currentTimeMillis() + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
+                Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                writeH(a, st, h, folder, after);
+                String check = readH(a, st, h, folder);
+                if (!withoutAce(check, capSid).equalsIgnoreCase(before) || !has(check, capSid)) {
+                    writeH(a, st, h, folder, before);
+                    String restored = readH(a, st, h, folder);
+                    throw new WorkbenchException("The permissions on " + folder + " didn't come out as expected, so they were put back"
+                            + (restored.equalsIgnoreCase(before) ? "" : " (WARNING: the restore also differs: " + restored + "; the original is saved in " + backup + ")")
+                            + ". Expected " + after + " but read " + check + ".");
+                }
+                return true;
+            } finally {
+                closeQuietly(h);
+            }
         }
-        String check = read(folder);
-        if (!withoutAce(check, capSid).equalsIgnoreCase(before) || !has(check, capSid)) {
-            write(folder, before);
-            String restored = read(folder);
-            throw new WorkbenchException("The permissions on " + folder + " didn't come out as expected, so they were put back"
-                    + (restored.equalsIgnoreCase(before) ? "" : " (WARNING: the restore also differs: " + restored + "; the original is saved in " + backup + ")")
-                    + ". Expected " + after + " but read " + check + ".");
-        }
-        return true;
     }
 
-    /** Removes exactly our entry again. */
+    /** Removes exactly our entry again, through one handle. */
     static void revoke(Path folder, String capSid) throws Throwable {
-        String now = read(folder);
-        if (!has(now, capSid)) return;
-        String want = withoutAce(now, capSid);
-        write(folder, want);
-        String got = read(folder);
-        if (!got.equalsIgnoreCase(want)) throw new WorkbenchException("After removing the entry, " + folder + " reads " + got + " instead of " + want + ".");
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
+            try {
+                String now = readH(a, st, h, folder);
+                if (!has(now, capSid)) return;
+                String want = withoutAce(now, capSid);
+                writeH(a, st, h, folder, want);
+                String got = readH(a, st, h, folder);
+                if (!got.equalsIgnoreCase(want)) throw new WorkbenchException("After removing the entry, " + folder + " reads " + got + " instead of " + want + ".");
+            } finally {
+                closeQuietly(h);
+            }
+        }
     }
 
     static String backupName(Path folder) {

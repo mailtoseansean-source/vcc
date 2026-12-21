@@ -120,6 +120,7 @@ final class Win32 {
             FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS), Linker.Option.captureCallState("GetLastError"));
     static final MethodHandle ConvertStringSecurityDescriptorToSecurityDescriptorW = adv("ConvertStringSecurityDescriptorToSecurityDescriptorW",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle GetFinalPathNameByHandleW = k32("GetFinalPathNameByHandleW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
     static final MethodHandle GetFileInformationByHandle = k32("GetFileInformationByHandle", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final int FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
     static final long BY_HANDLE_FILE_INFORMATION_SIZE = 52; // dwFileAttributes@0

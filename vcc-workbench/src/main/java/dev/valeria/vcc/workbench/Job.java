@@ -14,6 +14,8 @@ public final class Job {
     volatile long diskLimitBytes = Long.MAX_VALUE;
     volatile long diskUsedBytes;
     volatile String sandbox = "";
+    /** True once every process of the job is gone and its sandbox was cleaned up (or is still used by another job). */
+    volatile boolean released;
 
     private final String id;
     private final String kind;

@@ -252,6 +252,12 @@ public final class WorkbenchTools {
     }
 
     private ToolResult gradleRun(JsonObject a, boolean pin) throws Exception {
+        try (JobRunner.Hold hold = new JobRunner.Hold()) {
+            return gradleRun(a, pin, hold);
+        }
+    }
+
+    private ToolResult gradleRun(JsonObject a, boolean pin, JobRunner.Hold hold) throws Exception {
         if (stop.isOn()) return refuse("gradle_run", a, StopSwitch.MESSAGE);
         String name = str(a, "project");
         List<String> tasks = strings(a, "tasks");
@@ -299,6 +305,9 @@ public final class WorkbenchTools {
         String box;
         try {
             box = "vcc.build." + sandboxPart(project.getParent().getFileName().toString()) + "." + sandboxPart(name);
+            // From here until the build has started, nothing else runs in this sandbox: what is hashed, shown and
+            // allowed below is what starts.
+            runner.reserve(box, hold);
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
@@ -397,6 +406,7 @@ public final class WorkbenchTools {
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
+        hold.close(); // the running job itself keeps others out now
         builds.put(job.id(), new Build(project, name));
         job.waitFor(firstWait);
         return report(job);
@@ -509,6 +519,12 @@ public final class WorkbenchTools {
     }
 
     private ToolResult serverStart(JsonObject a) throws Exception {
+        try (JobRunner.Hold hold = new JobRunner.Hold()) {
+            return serverStart(a, hold);
+        }
+    }
+
+    private ToolResult serverStart(JsonObject a, JobRunner.Hold hold) throws Exception {
         if (stop.isOn()) return refuse("server_start", a, StopSwitch.MESSAGE);
         String name = str(a, "name");
         int mem = a.has("memory_mb") ? a.get("memory_mb").getAsInt() : SERVER_MEMORY_DEFAULT;
@@ -532,6 +548,8 @@ public final class WorkbenchTools {
             }
             cmd = TestServers.startCommand(java.get(), dir, mem);
             box = "vcc.server." + sandboxPart(name);
+            stopRelay(name); // left from a server that crashed a moment ago; it would keep the sandbox busy
+            runner.reserve(box, hold);
         } catch (WorkbenchException e) {
             return refuse("server_start", a, e.getMessage());
         }
@@ -710,7 +728,10 @@ public final class WorkbenchTools {
             throw new WorkbenchException("\"" + name + "\" can't be used as a sandbox name: use up to 25 letters, digits, '-' or '_'.");
         }
         // Names that only differ in case or '_' vs '-' must not share a sandbox (and its folder grants).
-        if (!p.equals(name)) p = p + "-" + String.format("%04x", name.hashCode() & 0xffff);
+        if (p.matches(".*-[0-9a-f]{8}")) {
+            throw new WorkbenchException("\"" + name + "\" ends like a generated sandbox name (-xxxxxxxx), so it could share another project's sandbox. Rename it.");
+        }
+        if (!p.equals(name)) p = p + "-" + BuildFingerprint.sha256(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0, 8);
         return p;
     }
 

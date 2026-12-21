@@ -30,6 +30,7 @@ public class WorkbenchToolsTest {
     private ToolRegistry registry;
     private final List<String> asked = new ArrayList<>();
     private boolean answer = true;
+    private Runnable whileAsking; // runs once while an Allow window is "open"
     private int downloads;
 
     @Before public void setUp() throws Exception {
@@ -41,7 +42,7 @@ public class WorkbenchToolsTest {
         runner = new JobRunner(root.resolve("logs"), stop, log);
         Path java21 = tmp.newFolder("jdk-21").toPath();
         ApprovalStore store = new ApprovalStore(root.resolve("logs/approvals.json"));
-        Approvals approvals = (title, body) -> { asked.add(title + "\n" + body); return answer; };
+        Approvals approvals = (title, body) -> { asked.add(title + "\n" + body); if (whileAsking != null) { Runnable r = whileAsking; whileAsking = null; r.run(); } return answer; };
         registry = new ToolRegistry();
         Path bin = Files.createDirectories(java21.resolve("bin"));
         // A fake "java" that acts like a server console: prints Done, echoes commands, exits on stop.
@@ -249,6 +250,37 @@ public class WorkbenchToolsTest {
         assertEquals("hello", WorkbenchTools.sandboxPart("hello"));
         assertNotEquals(WorkbenchTools.sandboxPart("Hello_X"), WorkbenchTools.sandboxPart("hello-x"));
         assertNotEquals(WorkbenchTools.sandboxPart("Hello"), WorkbenchTools.sandboxPart("hello"));
+        assertTrue(WorkbenchTools.sandboxPart("Hello"), WorkbenchTools.sandboxPart("Hello").matches("hello-[0-9a-f]{8}"));
+        // a project literally named like another one's generated name is refused, so the two can't share a sandbox
+        String generated = WorkbenchTools.sandboxPart("Hello");
+        assertThrows(WorkbenchException.class, () -> WorkbenchTools.sandboxPart(generated));
+    }
+
+    @Test public void aBuildIsRefusedBeforeAskingWhileItsSandboxIsBusy() throws Exception {
+        Path p = fakeProject("hello");
+        Job busy = runner.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "sleep 30"), p, java.util.Map.of(),
+                new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8), "vcc.build.mods.hello", List.of(p), List.of(), false), Duration.ofSeconds(60));
+        String out = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertTrue(out, out.startsWith("ERROR") && out.contains(busy.id()));
+        assertEquals("nothing may be read or approved while the other job can still change files", 0, asked.size());
+    }
+
+    @Test public void aSecondBuildCantSlipInWhileTheFirstIsBeingApproved() throws Exception {
+        fakeProject("hello");
+        String[] second = new String[1];
+        whileAsking = () -> {
+            try {
+                second[0] = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+            } catch (Exception e) {
+                second[0] = e.toString();
+            }
+        };
+        String first = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertFalse(first, first.startsWith("ERROR"));
+        assertTrue(second[0], second[0].startsWith("ERROR"));
+        assertEquals(1, asked.size());
+        String third = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}"); // the reservation ends with the call
+        assertFalse(third, third.startsWith("ERROR"));
     }
 
     @Test public void serverInstallRefusesALinkedPluginsFolder() throws Exception {
