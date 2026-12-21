@@ -341,35 +341,6 @@ public class WinSandboxTest {
         }
     }
 
-    @Test public void reportTempFilesOnOtherKindsOfDriveLetter() throws Exception {
-        String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
-        List<String> free = new ArrayList<>();
-        for (char c = 'Q'; c >= 'K' && free.size() < 2; c--) if (!Files.exists(Path.of(c + ":\\"))) free.add(c + ":");
-        assumeTrue(free.size() == 2);
-        String a = free.get(0), b = free.get(1);
-        new ProcessBuilder("subst", a, tmp.toString()).start().waitFor();
-        try {
-            Process outside = new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED", "-cp", classpath, SandboxProbe.class.getName(), "tempfile", a + "\\").redirectErrorStream(true).start();
-            System.out.println("TEMPFILE outside sandbox on a subst.exe letter: " + new String(outside.getInputStream().readAllBytes()).strip());
-            outside.waitFor();
-        } finally {
-            new ProcessBuilder("subst", a, "/d").start().waitFor();
-        }
-        // The helper's own letter, seen from outside the sandbox.
-        String letter = launcher.describe().replaceAll(".*Drive letters: ", "").split(";")[0].split(" = ")[0].strip();
-        Process out2 = new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED", "-cp", classpath, SandboxProbe.class.getName(), "tempfile", letter + "\\sandboxes\\vcc.probe.a\\tmp").redirectErrorStream(true).start();
-        System.out.println("TEMPFILE outside sandbox on the helper's letter " + letter + ": " + new String(out2.getInputStream().readAllBytes()).strip());
-        out2.waitFor();
-    }
-
-    @Test public void reportTempFilesOnTheDriveLetter() throws Exception {
-        System.out.println("TEMPFILE inside sandbox (drive letter): " + run("tempfile", tmp.toString()).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
-        Process outside = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED", "-cp", classpath,
-                SandboxProbe.class.getName(), "tempfile", tmp.toString()).redirectErrorStream(true).start();
-        System.out.println("TEMPFILE outside sandbox (real path): " + new String(outside.getInputStream().readAllBytes()).strip());
-        outside.waitFor();
-    }
-
     // ---- crashes and tampering ----
 
     @Test public void killingTheHelperEndsEverythingItStarted() throws Exception {
@@ -396,36 +367,6 @@ public class WinSandboxTest {
         assertGone(child);
     }
 
-    @Test public void aRemappedDriveLetterStopsLaunches() throws Exception {
-        run("write", projA.resolve("before.txt").toString()); // makes sure the workspace letter exists
-        String letter = launcher.describe().replaceAll(".*Drive letters: ", "").split(";")[0].split(" = ")[0].strip();
-        Path elsewhere = Files.createDirectories(base.resolve("elsewhere"));
-        // Another definition pushed on top of the same letter, as a tampering program could do.
-        String target = DriveMap.target(letter);
-        try (java.lang.foreign.Arena a = java.lang.foreign.Arena.ofConfined()) {
-            int ok = (int) Win32.DefineDosDeviceW.invoke(a.allocate(Win32.CAPTURE), 0, Win32.wstr(a, letter), Win32.wstr(a, elsewhere.toString()));
-            assertTrue(ok != 0);
-        } catch (Throwable t) {
-            throw new AssertionError(t);
-        }
-        try {
-            try {
-                run("write", projA.resolve("after.txt").toString());
-                fail("launched with a drive letter pointing somewhere else");
-            } catch (Exception expected) {
-                System.out.println("REMAPPED LETTER refused: " + expected.getMessage());
-                assertTrue(expected.getMessage(), expected.getMessage().contains("should point to"));
-            }
-        } finally {
-            try (java.lang.foreign.Arena a = java.lang.foreign.Arena.ofConfined()) {
-                int ignored = (int) Win32.DefineDosDeviceW.invoke(a.allocate(Win32.CAPTURE), 0x2 | 0x4, Win32.wstr(a, letter), Win32.wstr(a, elsewhere.toString()));
-            } catch (Throwable ignored) {
-                // best effort
-            }
-        }
-        assertEquals(target, DriveMap.target(letter));
-    }
-
     // ---- fail closed ----
 
     @Test public void failsClosedWhenAGrantIsImpossible() {
@@ -440,16 +381,42 @@ public class WinSandboxTest {
         }
     }
 
-    // ---- parent folders: with drive letters the sandbox never needs to list C:\\, C:\\Users or the home folder ----
+    // ---- parent folders: names only ----
 
-    @Test public void parentFoldersOutsideTheWorkspaceStayUnlisted() throws Exception {
-        String sys = System.getenv().getOrDefault("SystemDrive", "C:") + "\\";
-        for (String p : List.of(sys, sys + "Users", System.getProperty("user.home"), System.getProperty("user.home") + "\\AppData\\Local")) {
-            String out = run("list", p);
-            System.out.println("LISTABLE " + p + " -> " + out.lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
-            assertTrue(p + ": " + out, out.contains("PROBE list DENIED"));
+    @Test public void parentFoldersShowNamesButNotContents() throws Throwable {
+        String home = System.getProperty("user.home");
+        assertTrue(run("list", home).contains("PROBE list OK"));
+        Path canary = Path.of(home, "vcc-parent-canary-" + UUID.randomUUID() + ".txt");
+        Files.writeString(canary, "names may show, contents must not");
+        try {
+            assertTrue(run("read", canary.toString()).contains("PROBE read DENIED"));
+        } finally {
+            Files.deleteIfExists(canary);
         }
         assertTrue(run("realpath", projA.toString()).contains("PROBE realpath OK"));
+    }
+
+    @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {
+        String before = ParentAcl.read(Path.of(System.getProperty("user.home")));
+        String plan = ParentListSetup.run("plan", ws, base.resolve("grants-plan.txt"), false);
+        System.out.println("PARENT LIST PLAN:\n" + plan);
+        assertTrue(plan, plan.contains("now:") && plan.contains("after:") && plan.contains("revoke"));
+        assertEquals(before, ParentAcl.read(Path.of(System.getProperty("user.home"))));
+        assertEquals("on this (admin) runner the launches already set everything up", "", launcher.setupNeeded(ws));
+    }
+
+    @Test public void parentEntryIsExactlyOneEntryAndUndoesCleanly() throws Throwable {
+        Path f = Files.createDirectories(base.resolve("acl-roundtrip"));
+        String cap = launcher.parentListSid();
+        String before = ParentAcl.read(f);
+        assertTrue(ParentAcl.grant(f, cap, base.resolve("acl-backup")));
+        String after = ParentAcl.read(f);
+        System.out.println("ACL before: " + before + "\nACL after:  " + after);
+        assertTrue(ParentAcl.has(after, cap));
+        assertEquals(before.toUpperCase(), ParentAcl.withoutAce(after, cap).toUpperCase());
+        ParentAcl.revoke(f, cap);
+        assertEquals(before.toUpperCase(), ParentAcl.read(f).toUpperCase());
+        assertTrue(Files.exists(base.resolve("acl-backup").resolve(ParentAcl.backupName(f))));
     }
 
     private static String sidOf(String name) throws Throwable {

@@ -13,6 +13,11 @@ public interface Launcher {
         return "No sandbox self-test here: " + describe();
     }
 
+    /** Anything Sean has to set up once before jobs can start, or "" when nothing is needed. */
+    default String setupNeeded(java.nio.file.Path workspace) {
+        return "";
+    }
+
     /** One line for workbench_status. */
     String describe();
 }

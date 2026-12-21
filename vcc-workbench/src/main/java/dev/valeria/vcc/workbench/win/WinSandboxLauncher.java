@@ -36,7 +36,7 @@ public final class WinSandboxLauncher implements Launcher {
     static final String PARENT_LIST_CAPABILITY = "vccworkbenchparentlist";
     private final String parentListCapability;
     private final Path workspace;
-    private final DriveMap drives = new DriveMap();
+
     /**
      * Sandboxed processes run on their own desktop, never the one Sean sees, so they can't capture his screen or
      * see his windows. Only SYSTEM, administrators, the interactive user and AppContainers may use it; it is
@@ -64,7 +64,30 @@ public final class WinSandboxLauncher implements Launcher {
     }
 
     @Override public String describe() {
-        return "Windows AppContainer + Job Object (enforced by Windows: only granted folders, network only when allowed, hard memory/CPU/process limits, no breakaway, kill on close). Drive letters: " + drives.describe();
+        return "Windows AppContainer + Job Object (enforced by Windows: only granted folders, network only when allowed, hard memory/CPU/process limits, no breakaway, kill on close) on a private desktop";
+    }
+
+    @Override public String setupNeeded(Path ws) {
+        try {
+            List<Path> missing = ParentListSetup.missing(ws, parentListSid());
+            missing.removeIf(p -> {
+                try {
+                    return ParentAcl.grant(p, parentListSid(), grants.backupDir()); // folders Sean owns: done here, no admin
+                } catch (Throwable t) {
+                    return false;
+                }
+            });
+            if (missing.isEmpty()) return "";
+            String jar = Path.of(WinSandboxLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+            String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
+            String cmd = "\"" + java + "\" -jar \"" + jar + "\" --root \"" + ws + "\" --parent-list ";
+            return "One-time admin step needed for " + missing + ": sandboxes may list folder names (not open files) there.\n"
+                    + "  See exactly what changes (changes nothing): " + cmd + "plan\n"
+                    + "  Apply, in an administrator terminal: " + cmd + "grant\n"
+                    + "  Undo, in an administrator terminal: " + cmd + "revoke";
+        } catch (Throwable t) {
+            return "Couldn't check the parent folders: " + t.getMessage();
+        }
     }
 
     @Override public String selfTest(Path workspace) throws Exception {
@@ -78,12 +101,10 @@ public final class WinSandboxLauncher implements Launcher {
         Path acTemp = realSpec.home().resolve("AppData").resolve("Local").resolve("Packages").resolve(realSpec.sandboxName()).resolve("AC").resolve("Temp");
         dev.valeria.vcc.workbench.sandbox.Links.requireNone(realSpec.home(), acTemp);
         java.nio.file.Files.createDirectories(acTemp);
-        // Everything the sandbox sees is under a drive letter whose root is the workspace or a JDK.
-        List<Path> roots = new ArrayList<>();
-        roots.add(workspace);
-        for (Path p : realSpec.readWrite()) if (!p.toAbsolutePath().normalize().startsWith(workspace)) throw new WorkbenchException(p + " is outside the workspace; sandboxes only write inside it.");
-        for (Path p : realSpec.readOnly()) if (!p.toAbsolutePath().normalize().startsWith(workspace)) roots.add(p);
-        LaunchSpec spec = drives.mapper(roots).map(realSpec);
+        for (Path p : realSpec.readWrite()) {
+            if (!p.toAbsolutePath().normalize().startsWith(workspace)) throw new WorkbenchException(p + " is outside the workspace; sandboxes only write inside it.");
+        }
+        LaunchSpec spec = realSpec;
         String cmdline = WinCommandLine.build(spec.command(), systemRoot);
         Map<String, String> env = SandboxEnv.build(System.getenv(), spec.home(), spec.tmp(), spec.env());
         String block = SandboxEnv.block(env);

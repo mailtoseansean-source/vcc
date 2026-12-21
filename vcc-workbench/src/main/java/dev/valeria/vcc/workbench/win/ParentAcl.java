@@ -1,0 +1,163 @@
+package dev.valeria.vcc.workbench.win;
+
+import dev.valeria.vcc.workbench.WorkbenchException;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static dev.valeria.vcc.workbench.win.Win32.*;
+import static java.lang.foreign.ValueLayout.ADDRESS;
+
+/**
+ * One permission entry on one folder, without touching anything underneath it: "the VCC sandbox capability may
+ * list this folder's names". Java needs it on every parent of a sandbox's folders (toRealPath lists each parent).
+ *
+ * <p>Written with SetKernelObjectSecurity on a handle to the folder, which changes only that folder. (icacls and
+ * SetNamedSecurityInfo re-walk every file below, which on C:\ takes hours.) The original permissions are saved as
+ * text first, the change is read back and compared, and {@link #revoke} removes exactly the one entry again.
+ */
+final class ParentAcl {
+    /** FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE: names and attributes, no file contents. */
+    static final String MASK = "0x1000a1";
+
+    private ParentAcl() {}
+
+    static String ace(String capSid) {
+        return "(A;;" + MASK + ";;;" + capSid + ")";
+    }
+
+    /** The folder's DACL as SDDL text, e.g. D:PAI(A;OICI;FA;;;SY)... */
+    static String read(Path folder) throws Throwable {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment h = open(a, st, folder, READ_CONTROL);
+            try {
+                MemorySegment psd = a.allocate(ADDRESS);
+                int err = (int) GetSecurityInfo.invoke(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, MemorySegment.NULL, MemorySegment.NULL,
+                        MemorySegment.NULL, MemorySegment.NULL, psd);
+                if (err != 0) throw fail("GetSecurityInfo(" + folder + ")", err);
+                MemorySegment sd = psd.get(ADDRESS, 0);
+                try {
+                    MemorySegment str = a.allocate(ADDRESS);
+                    if ((int) ConvertSecurityDescriptorToStringSecurityDescriptorW.invoke(st, sd, 1, DACL_SECURITY_INFORMATION, str, MemorySegment.NULL) == 0) {
+                        throw fail("ConvertSecurityDescriptorToStringSecurityDescriptorW", lastError(st));
+                    }
+                    MemorySegment s = str.get(ADDRESS, 0);
+                    try {
+                        return readWstr(s);
+                    } finally {
+                        MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, s);
+                    }
+                } finally {
+                    MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
+                }
+            } finally {
+                closeQuietly(h);
+            }
+        }
+    }
+
+    private static MemorySegment open(Arena a, MemorySegment st, Path folder, int access) throws Throwable {
+        MemorySegment h = (MemorySegment) CreateFileW.invoke(st, wstr(a, folder.toString()), access, FILE_SHARE_ALL, MemorySegment.NULL,
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, MemorySegment.NULL);
+        if (h.address() == -1L || isNull(h)) throw fail("CreateFileW(" + folder + ")", lastError(st));
+        return h;
+    }
+
+    static void write(Path folder, String sddl) throws Throwable {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment psd = a.allocate(ADDRESS);
+            if ((int) ConvertStringSecurityDescriptorToSecurityDescriptorW.invoke(st, wstr(a, sddl), 1, psd, MemorySegment.NULL) == 0) {
+                throw fail("ConvertStringSecurityDescriptorToSecurityDescriptorW", lastError(st));
+            }
+            MemorySegment sd = psd.get(ADDRESS, 0);
+            try {
+                MemorySegment h = open(a, st, folder, READ_CONTROL | WRITE_DAC);
+                try {
+                    if ((int) SetKernelObjectSecurity.invoke(st, h, DACL_SECURITY_INFORMATION, sd) == 0) {
+                        throw fail("SetKernelObjectSecurity(" + folder + ")", lastError(st));
+                    }
+                } finally {
+                    closeQuietly(h);
+                }
+            } finally {
+                MemorySegment ignored = (MemorySegment) LocalFree.invoke(st, sd);
+            }
+        }
+    }
+
+    private static final Pattern DACL = Pattern.compile("D:([A-Z]*)((?:\\([^)]*\\))*)");
+
+    /** The SDDL with our entry added after any explicit deny entries (Windows' canonical order), or unchanged if present. */
+    static String withAce(String sddl, String capSid) throws WorkbenchException {
+        String ace = ace(capSid);
+        if (sddl.toUpperCase(Locale.ROOT).contains(ace.toUpperCase(Locale.ROOT))) return sddl;
+        Matcher m = DACL.matcher(sddl);
+        if (!m.find()) throw new WorkbenchException("Unexpected permissions text: " + sddl);
+        List<String> aces = new ArrayList<>();
+        Matcher e = Pattern.compile("\\([^)]*\\)").matcher(m.group(2));
+        while (e.find()) aces.add(e.group());
+        int at = 0;
+        while (at < aces.size() && aces.get(at).startsWith("(D;") && !aces.get(at).split(";")[1].contains("ID")) at++;
+        aces.add(at, ace);
+        return sddl.substring(0, m.start()) + "D:" + m.group(1) + String.join("", aces) + sddl.substring(m.end());
+    }
+
+    static String withoutAce(String sddl, String capSid) {
+        String ace = ace(capSid);
+        int i = sddl.toUpperCase(Locale.ROOT).indexOf(ace.toUpperCase(Locale.ROOT));
+        return i < 0 ? sddl : sddl.substring(0, i) + sddl.substring(i + ace.length());
+    }
+
+    static boolean has(String sddl, String capSid) {
+        return sddl.toUpperCase(Locale.ROOT).contains(ace(capSid).toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Adds the entry if missing. Saves the original first (backupDir), then reads the result back: it must be the
+     * original plus exactly our entry, or the original is put back and this fails.
+     * Returns false (changing nothing) when Windows says Sean isn't allowed to change this folder.
+     */
+    static boolean grant(Path folder, String capSid, Path backupDir) throws Throwable {
+        String before = read(folder);
+        if (has(before, capSid)) return true;
+        String after = withAce(before, capSid);
+        Files.createDirectories(backupDir);
+        Path backup = backupDir.resolve(backupName(folder));
+        if (!Files.exists(backup)) Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8);
+        try {
+            write(folder, after);
+        } catch (WinError e) {
+            if (e.code == ERROR_ACCESS_DENIED) return false;
+            throw e;
+        }
+        String check = read(folder);
+        if (!withoutAce(check, capSid).equalsIgnoreCase(before) || !has(check, capSid)) {
+            write(folder, before);
+            throw new WorkbenchException("The permissions on " + folder + " didn't come out as expected, so they were put back. Expected "
+                    + after + " but read " + check + ".");
+        }
+        return true;
+    }
+
+    /** Removes exactly our entry again. */
+    static void revoke(Path folder, String capSid) throws Throwable {
+        String now = read(folder);
+        if (!has(now, capSid)) return;
+        write(folder, withoutAce(now, capSid));
+        if (has(read(folder), capSid)) throw new WorkbenchException("The entry on " + folder + " is still there after removing it.");
+    }
+
+    static String backupName(Path folder) {
+        return folder.toString().replaceAll("[^A-Za-z0-9]+", "_") + ".sddl";
+    }
+}

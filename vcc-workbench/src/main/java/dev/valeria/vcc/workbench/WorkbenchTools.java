@@ -187,6 +187,8 @@ public final class WorkbenchTools {
         b.append("Emergency stop: ").append(stop.isOn() ? "ON (delete VCC\\STOP to resume)" : "off").append('\n');
         b.append("Java 21: ").append(java21.get().map(Path::toString).orElse("NOT FOUND, builds are refused")).append('\n');
         b.append("Isolation: ").append(runner.launcherDescription()).append('\n');
+        String setup = runner.setupNeeded(ws.root());
+        if (!setup.isEmpty()) b.append("SETUP NEEDED: ").append(setup).append('\n');
         List<Path> projects = ws.projects();
         b.append("Projects: ").append(projects.isEmpty() ? "none yet" : "").append('\n');
         for (Path p : projects) b.append("  ").append(ws.root().relativize(p).toString().replace('\\', '/')).append('\n');
@@ -311,16 +313,14 @@ public final class WorkbenchTools {
         if (!flags.contains("--console=plain")) cmd.add("--console=plain");
         // A daemon would outlive the job, escaping its time limit and the emergency stop.
         if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
-        // Gradle's file watching can't watch a drive letter made for the sandbox ("not a subdirectory of the root").
+        // No file-system watcher left running between builds (each build is a fresh sandboxed job anyway).
         cmd.add("--no-watch-fs");
-        // Gradle's native helpers (JNA, native-platform) don't work on that drive letter either; plain Java works.
-        cmd.add("-Dorg.gradle.native=false");
         Job job;
         try {
             Path[] own = sandboxFolders(box);
             job = runner.start("gradle", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, project, Map.of(
                     "JAVA_HOME", java.get().toString(),
-                    "GRADLE_OPTS", "-Xmx256m -Dorg.gradle.native=false",
+                    "GRADLE_OPTS", "-Xmx256m",
                     "GRADLE_USER_HOME", gradleHome.toString(),
                     // Default heap cap for every JVM the build starts (test workers, compilers, game runs). A build script can still raise it,
                     // but the job's hard memory limit still holds. user.home points into the sandbox.

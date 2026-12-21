@@ -118,6 +118,14 @@ final class Win32 {
             FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS), Linker.Option.captureCallState("GetLastError"));
     static final MethodHandle ConvertStringSecurityDescriptorToSecurityDescriptorW = adv("ConvertStringSecurityDescriptorToSecurityDescriptorW",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle CreateFileW = k32("CreateFileW", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS));
+    static final MethodHandle GetSecurityInfo = LINKER.downcallHandle(ADVAPI32.find("GetSecurityInfo").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+    static final MethodHandle ConvertSecurityDescriptorToStringSecurityDescriptorW = adv("ConvertSecurityDescriptorToStringSecurityDescriptorW",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle SetKernelObjectSecurity = adv("SetKernelObjectSecurity", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
+    static final int READ_CONTROL = 0x00020000, WRITE_DAC = 0x00040000, FILE_SHARE_ALL = 0x7, OPEN_EXISTING = 3,
+            FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, SE_FILE_OBJECT = 1, DACL_SECURITY_INFORMATION = 0x4;
     static final MethodHandle DefineDosDeviceW = k32("DefineDosDeviceW", FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle QueryDosDeviceW = k32("QueryDosDeviceW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
     static final MethodHandle OpenProcessToken = adv("OpenProcessToken", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));

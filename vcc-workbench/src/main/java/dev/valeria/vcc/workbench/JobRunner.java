@@ -97,6 +97,10 @@ public final class JobRunner implements AutoCloseable {
         return launcher.describe();
     }
 
+    public String setupNeeded(Path workspace) {
+        return launcher.setupNeeded(workspace);
+    }
+
     public String sandboxSelfTest(Path workspace) throws Exception {
         return launcher.selfTest(workspace);
     }

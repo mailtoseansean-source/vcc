@@ -28,9 +28,15 @@ import java.util.regex.Pattern;
  */
 final class Grants {
     private final String systemRoot;
+    private final Path backupDir;
 
-    Grants(Path unusedCacheFile, String systemRoot) {
+    Path backupDir() {
+        return backupDir;
+    }
+
+    Grants(Path grantsFile, String systemRoot) {
         this.systemRoot = systemRoot;
+        this.backupDir = grantsFile.getParent().resolve("acl-backup");
     }
 
     record Ace(Set<String> flags, Set<String> rights) {}
@@ -77,19 +83,23 @@ final class Grants {
     synchronized void ensureParents(String capSid, Path folder) throws WorkbenchException, IOException {
         List<Path> missing = new ArrayList<>();
         for (Path p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) {
-            String acl = acl(p);
-            if (acl != null && (hasAllow(acl, p, capSid, PARENT_LIST) || everyAppContainer(acl, p, Set.of("RX", "R", "M", "F")))) continue;
-            Result r = run(grantCommand(systemRoot, capSid, p, PARENT_LIST));
-            if (r.code == 0) continue;
-            System.err.println("[vcc-workbench] icacls couldn't grant parent listing on " + p + " (exit " + r.code + "): " + r.out.strip());
+            try {
+                String sddl = ParentAcl.read(p);
+                if (ParentAcl.has(sddl, capSid)) continue;
+                String acl = acl(p);
+                if (acl != null && everyAppContainer(acl, p, Set.of("RX", "R", "M", "F"))) continue;
+                if (ParentAcl.grant(p, capSid, backupDir)) continue;
+            } catch (WorkbenchException | IOException e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new WorkbenchException("Couldn't check or change the permissions on " + p + ": " + t.getMessage() + ". Nothing was started.");
+            }
             missing.add(p);
         }
         if (!missing.isEmpty()) {
-            StringBuilder b = new StringBuilder("The sandbox needs to list folder names (not read files) in ").append(missing)
-                    .append(", and only an administrator can allow that for these Windows folders. Once, in an admin terminal:");
-            for (Path p : missing) b.append("\n  ").append(String.join(" ", adminCommand(capSid, p)));
-            b.append("\nNothing was started.");
-            throw new WorkbenchException(b.toString());
+            throw new WorkbenchException("The sandbox needs to list folder names (not read files) in " + missing
+                    + ", and only an administrator can allow that for these Windows folders. Run workbench_status for the exact"
+                    + " one-time command, what it changes and how to undo it. Nothing was started.");
         }
     }
 

@@ -28,16 +28,29 @@ public final class Main {
         Optional<Path> java = Optional.empty();
         boolean anyParent = false;
         boolean unsandboxed = false;
+        String parentList = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--root" -> root = args[++i];
                 case "--java21" -> java = Optional.of(Path.of(args[++i]));
                 case "--allow-any-parent" -> anyParent = true;
                 case "--allow-unsandboxed" -> unsandboxed = true;
+                case "--parent-list" -> parentList = args[++i];
                 default -> fail("Unknown option " + args[i]);
             }
         }
         if (root == null) fail("Missing --root <VCC folder>");
+        if (parentList != null) {
+            // A command Sean runs himself (grant needs an administrator terminal); not the MCP server.
+            try {
+                Object report = Class.forName("dev.valeria.vcc.workbench.win.ParentListSetup").getMethod("run", String.class, Path.class, Path.class, boolean.class)
+                        .invoke(null, parentList, Path.of(root), approvalsFile().getParent().resolve("grants.txt"), StartupChecks.currentProcessElevated());
+                out.println(report);
+                System.exit(0);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                fail(String.valueOf(e.getCause().getMessage()));
+            }
+        }
         Optional<String> refuse = StartupChecks.refuseReason(StartupChecks.currentProcessElevated(),
                 StartupChecks.hasClaudeAncestor(StartupChecks.ancestorCommands(6)), anyParent);
         if (refuse.isPresent()) fail(refuse.get());
