@@ -370,6 +370,62 @@ public class WinSandboxTest {
         outside.waitFor();
     }
 
+    // ---- crashes and tampering ----
+
+    @Test public void killingTheHelperEndsEverythingItStarted() throws Exception {
+        String testClasses = Path.of(CrashHarness.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        String cp = testClasses + ";" + classpath;
+        Process harness = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED",
+                "-cp", cp, CrashHarness.class.getName(), ws.toString(), base.resolve("grants-crash.txt").toString(), classpath).redirectErrorStream(true).start();
+        BufferedReader r = new BufferedReader(new InputStreamReader(harness.getInputStream(), StandardCharsets.UTF_8));
+        long main = -1, child = -1;
+        for (String l; (l = r.readLine()) != null; ) {
+            System.out.println("harness: " + l);
+            Matcher m = Pattern.compile("HARNESS main (\\d+) child (\\d+)").matcher(l);
+            if (m.find()) {
+                main = Long.parseLong(m.group(1));
+                child = Long.parseLong(m.group(2));
+                break;
+            }
+        }
+        assertTrue("harness started a job", child > 0);
+        assertTrue(ProcessHandle.of(child).map(ProcessHandle::isAlive).orElse(false));
+        harness.destroyForcibly(); // like the Claude app killing the helper, or the helper crashing
+        harness.waitFor();
+        assertGone(main);
+        assertGone(child);
+    }
+
+    @Test public void aRemappedDriveLetterStopsLaunches() throws Exception {
+        run("write", projA.resolve("before.txt").toString()); // makes sure the workspace letter exists
+        String letter = launcher.describe().replaceAll(".*Drive letters: ", "").split(";")[0].split(" = ")[0].strip();
+        Path elsewhere = Files.createDirectories(base.resolve("elsewhere"));
+        // Another definition pushed on top of the same letter, as a tampering program could do.
+        String target = DriveMap.target(letter);
+        try (java.lang.foreign.Arena a = java.lang.foreign.Arena.ofConfined()) {
+            int ok = (int) Win32.DefineDosDeviceW.invoke(a.allocate(Win32.CAPTURE), 0, Win32.wstr(a, letter), Win32.wstr(a, elsewhere.toString()));
+            assertTrue(ok != 0);
+        } catch (Throwable t) {
+            throw new AssertionError(t);
+        }
+        try {
+            try {
+                run("write", projA.resolve("after.txt").toString());
+                fail("launched with a drive letter pointing somewhere else");
+            } catch (Exception expected) {
+                System.out.println("REMAPPED LETTER refused: " + expected.getMessage());
+                assertTrue(expected.getMessage(), expected.getMessage().contains("should point to"));
+            }
+        } finally {
+            try (java.lang.foreign.Arena a = java.lang.foreign.Arena.ofConfined()) {
+                int ignored = (int) Win32.DefineDosDeviceW.invoke(a.allocate(Win32.CAPTURE), 0x2 | 0x4, Win32.wstr(a, letter), Win32.wstr(a, elsewhere.toString()));
+            } catch (Throwable ignored) {
+                // best effort
+            }
+        }
+        assertEquals(target, DriveMap.target(letter));
+    }
+
     // ---- fail closed ----
 
     @Test public void failsClosedWhenAGrantIsImpossible() {
