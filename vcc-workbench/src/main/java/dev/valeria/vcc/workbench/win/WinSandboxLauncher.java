@@ -189,7 +189,7 @@ public final class WinSandboxLauncher implements Launcher {
                 proc.watchMainExit();
                 return proc;
             } finally {
-                DeleteProcThreadAttributeList.invoke(attrs);
+                DeleteProcThreadAttributeList.invoke(st, attrs);
                 if (!isNull(netSid)) {
                     MemorySegment ignored2 = (MemorySegment) LocalFree.invoke(st, netSid);
                 }
