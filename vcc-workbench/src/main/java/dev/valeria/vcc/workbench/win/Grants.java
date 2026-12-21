@@ -82,12 +82,12 @@ final class Grants {
     }
 
     static List<String> listCommand(String systemRoot, String capSid, Path folder) {
-        return List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/grant", "*" + capSid + ":(RD,RA)", "/Q");
+        return List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/grant", "*" + capSid + ":(RD,RA,X,S)", "/Q");
     }
 
     static List<String> adminCommand(String capSid, Path folder) {
         String f = folder.toString();
-        return List.of("icacls", f.endsWith("\\") ? "\"" + f + "\\\"" : "\"" + f + "\"", "/grant", "*" + capSid + ":(RD,RA)");
+        return List.of("icacls", f.endsWith("\\") ? "\"" + f + "\\\"" : "\"" + f + "\"", "/grant", "*" + capSid + ":(RD,RA,X,S)");
     }
 
     private boolean hasAce(Path f, String sid) throws IOException {

@@ -250,6 +250,10 @@ public class WinSandboxTest {
             String out = run("list", p);
             System.out.println("LISTABLE " + p + " -> " + out.lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
         }
+        for (String p : List.of(sys, System.getProperty("user.home"))) {
+            Process ic = new ProcessBuilder("icacls", p).redirectErrorStream(true).start();
+            System.out.println("ACL " + p + ":\n" + new String(ic.getInputStream().readAllBytes()).strip());
+        }
         System.out.println("REALPATH own folder -> " + run("realpath", projA.toString()).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
         // A drive letter made with subst for the workspace: if the sandbox sees it, parents above the workspace are never listed.
         String letter = null;
