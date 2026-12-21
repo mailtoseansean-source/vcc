@@ -146,8 +146,10 @@ final class ParentAcl {
         if (has(before, capSid)) return true;
         String after = withAce(before, capSid);
         Files.createDirectories(backupDir);
-        Path backup = backupDir.resolve(backupName(folder));
-        if (!Files.exists(backup)) Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8);
+        // A new file for every change (never reused, never through a link), so the backup always matches what was there just before.
+        Path backup = backupDir.resolve(backupName(folder) + "." + System.currentTimeMillis() + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
+        Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
         try {
             write(folder, after);
         } catch (WinError e) {
@@ -176,6 +178,6 @@ final class ParentAcl {
     }
 
     static String backupName(Path folder) {
-        return folder.toString().replaceAll("[^A-Za-z0-9]+", "_") + ".sddl";
+        return folder.toString().replaceAll("[^A-Za-z0-9]+", "_");
     }
 }

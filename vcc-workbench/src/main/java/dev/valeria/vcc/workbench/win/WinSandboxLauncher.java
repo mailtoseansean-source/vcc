@@ -60,7 +60,7 @@ public final class WinSandboxLauncher implements Launcher {
         this.workspace = workspace.toAbsolutePath().normalize();
         String root = System.getenv("SystemRoot");
         this.systemRoot = root == null ? "C:\\Windows" : root;
-        this.grants = new Grants(grantsFile, systemRoot);
+        this.grants = new Grants(grantsFile, systemRoot, this.workspace);
     }
 
     @Override public String describe() {
@@ -69,14 +69,10 @@ public final class WinSandboxLauncher implements Launcher {
 
     @Override public String setupNeeded(Path ws) {
         try {
+            // Read-only: this only looks. Folders Sean owns (his user folder) are granted at the first launch, no admin.
             List<Path> missing = ParentListSetup.missing(ws, parentListSid());
-            missing.removeIf(p -> {
-                try {
-                    return ParentAcl.grant(p, parentListSid(), grants.backupDir()); // folders Sean owns: done here, no admin
-                } catch (Throwable t) {
-                    return false;
-                }
-            });
+            Path home = Path.of(System.getProperty("user.home")).toAbsolutePath().normalize();
+            missing.removeIf(p -> p.startsWith(home));
             if (missing.isEmpty()) return "";
             String jar = Path.of(WinSandboxLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
             String java = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
@@ -116,8 +112,8 @@ public final class WinSandboxLauncher implements Launcher {
                 for (Path p : spec.readWrite()) grants.ensure(sidString, p, true);
                 for (Path p : spec.readOnly()) grants.ensure(sidString, p, false);
                 String capSid = parentListSid();
-                for (Path p : spec.readWrite()) grants.ensureParents(capSid, p);
-                for (Path p : spec.readOnly()) grants.ensureParents(capSid, p);
+                for (Path p : spec.readWrite()) grants.ensureParents(capSid, sidString, p);
+                for (Path p : spec.readOnly()) grants.ensureParents(capSid, sidString, p);
                 Path storage = containerFolder(a, sidString);
                 WinProc proc = (WinProc) start(a, st, sid, spec, cmdline, block);
                 proc.storage = storage;
@@ -216,6 +212,15 @@ public final class WinSandboxLauncher implements Launcher {
                 FreeSid.invoke(sid);
             }
         }
+    }
+
+    Path grantsManifest() {
+        return grants.manifest();
+    }
+
+    /** Removes every permission entry the helper ever added (from its manifest). */
+    public String revokeAllGrants() throws IOException {
+        return grants.revokeAll();
     }
 
     @Override public void release(String sandboxName) {

@@ -62,6 +62,11 @@ public final class ParentListSetup {
                     }
                 }
             }
+            case "revoke-all" -> {
+                b.append("Removing every permission entry the VCC helper added (listed in ").append(l.grantsManifest()).append("):\n");
+                b.append(l.revokeAllGrants());
+                b.append("Sandboxes get their entries back automatically the next time they start. C:\\ and C:\\Users are not in this list; use --parent-list revoke for those.");
+            }
             default -> throw new WorkbenchException("--parent-list takes plan, grant or revoke.");
         }
         return b.toString();

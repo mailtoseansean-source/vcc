@@ -36,6 +36,7 @@ public final class Main {
                 case "--allow-any-parent" -> anyParent = true;
                 case "--allow-unsandboxed" -> unsandboxed = true;
                 case "--parent-list" -> parentList = args[++i];
+                case "--revoke-sandbox-grants" -> parentList = "revoke-all";
                 default -> fail("Unknown option " + args[i]);
             }
         }

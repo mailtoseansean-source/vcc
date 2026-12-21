@@ -416,6 +416,46 @@ public class WinSandboxTest {
         assertTrue(run("realpath", projA.toString()).contains("PROBE realpath OK"));
     }
 
+    @Test public void anotherSandboxCannotListNamesInThisProjectsFolders() throws Throwable {
+        assertTrue(run("write", projA.resolve("own.txt").toString()).contains("PROBE write OK")); // A's parents now have A's entry
+        Path ownB = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.b2/own"));
+        Path homeB = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.b2/home"));
+        Path tmpB = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.b2/tmp"));
+        List<String> cmd = List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED",
+                "-cp", classpath, SandboxProbe.class.getName(), "list", ws.resolve("plugins").toString());
+        try (Proc p = launcher.launch(new LaunchSpec(cmd, ownB, Map.of(), new Limits(1024, 100, 8), "vcc.probe.b2",
+                List.of(ownB, homeB, tmpB), readOnly, false, homeB, tmpB))) {
+            String out = new String(p.output().readAllBytes());
+            p.waitFor(java.time.Duration.ofSeconds(60));
+            assertTrue(out, out.contains("PROBE list DENIED"));
+        } finally {
+            launcher.release("vcc.probe.b2");
+        }
+    }
+
+    @Test public void revokeAllPutsEveryFolderBackExactly() throws Throwable {
+        Path b2 = Files.createTempDirectory("vcc-revoke-test").toRealPath();
+        Path w2 = Files.createDirectories(b2.resolve("VCC"));
+        Path proj = Files.createDirectories(w2.resolve("plugins/r"));
+        Path h = Files.createDirectories(w2.resolve("sandboxes/vcc.probe.r/home"));
+        Path t = Files.createDirectories(w2.resolve("sandboxes/vcc.probe.r/tmp"));
+        List<Path> watched = List.of(w2, w2.resolve("plugins"), proj, w2.resolve("sandboxes"), h);
+        Map<Path, String> before = new java.util.HashMap<>();
+        for (Path f : watched) before.put(f, ParentAcl.read(f));
+        WinSandboxLauncher l2 = new WinSandboxLauncher(b2.resolve("grants.txt"), w2);
+        List<String> cmd = List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED",
+                "-cp", classpath, SandboxProbe.class.getName(), "write", proj.resolve("x.txt").toString());
+        try (Proc p = l2.launch(new LaunchSpec(cmd, proj, Map.of(), new Limits(1024, 100, 8), "vcc.probe.r", List.of(proj, h, t), readOnly, false, h, t))) {
+            assertTrue(new String(p.output().readAllBytes()).contains("PROBE write OK"));
+        }
+        assertNotEquals(before.get(proj), ParentAcl.read(proj));
+        String report = l2.revokeAllGrants();
+        System.out.println("REVOKE ALL\n" + report);
+        assertFalse(report, report.contains("FAILED"));
+        for (Path f : watched) assertEquals(f.toString(), before.get(f).toUpperCase(), ParentAcl.read(f).toUpperCase());
+        l2.release("vcc.probe.r");
+    }
+
     @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {
         String before = ParentAcl.read(Path.of(System.getProperty("user.home")));
         String plan = ParentListSetup.run("plan", ws, base.resolve("grants-plan.txt"), false);
@@ -458,7 +498,9 @@ public class WinSandboxTest {
         assertEquals(before.toUpperCase(), ParentAcl.withoutAce(after, cap).toUpperCase());
         ParentAcl.revoke(f, cap);
         assertEquals(before.toUpperCase(), ParentAcl.read(f).toUpperCase());
-        assertTrue(Files.exists(base.resolve("acl-backup").resolve(ParentAcl.backupName(f))));
+        try (var s = Files.list(base.resolve("acl-backup"))) {
+            assertTrue(s.anyMatch(p -> p.getFileName().toString().startsWith(ParentAcl.backupName(f) + ".")));
+        }
     }
 
     private static String sidOf(String name) throws Throwable {

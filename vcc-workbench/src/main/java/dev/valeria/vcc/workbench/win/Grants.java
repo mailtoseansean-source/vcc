@@ -34,9 +34,65 @@ final class Grants {
         return backupDir;
     }
 
+    private final Path manifest;
+    private final Path workspace;
+
     Grants(Path grantsFile, String systemRoot) {
+        this(grantsFile, systemRoot, null);
+    }
+
+    Grants(Path grantsFile, String systemRoot, Path workspace) {
         this.systemRoot = systemRoot;
         this.backupDir = grantsFile.getParent().resolve("acl-backup");
+        this.manifest = grantsFile.getParent().resolve("granted.tsv");
+        this.workspace = workspace == null ? null : workspace.toAbsolutePath().normalize();
+    }
+
+    Path manifest() {
+        return manifest;
+    }
+
+    /**
+     * Every permission entry the helper adds is written here first ("kind TAB sid TAB folder"), so revokeAll can
+     * remove each one later even after a crash. Written before the change, so nothing is ever added unrecorded.
+     */
+    private void record(String kind, String sid, Path folder) throws IOException {
+        String line = kind + "\t" + sid + "\t" + folder + "\n";
+        Files.createDirectories(manifest.getParent());
+        if (Files.isSymbolicLink(manifest)) throw new IOException(manifest + " is a link; not writing there.");
+        if (Files.exists(manifest) && Files.readString(manifest, StandardCharsets.UTF_8).contains(line)) return;
+        Files.writeString(manifest, line, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.APPEND, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** Removes every entry listed in the manifest. Returns one line per entry; entries that fail stay listed. */
+    synchronized String revokeAll() throws IOException {
+        if (!Files.exists(manifest)) return "Nothing to remove: no grants recorded.";
+        StringBuilder report = new StringBuilder();
+        List<String> keep = new ArrayList<>();
+        for (String line : Files.readAllLines(manifest, StandardCharsets.UTF_8)) {
+            String[] f = line.split("\t", 3);
+            if (f.length != 3) continue;
+            Path folder = Path.of(f[2]);
+            try {
+                if (!Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    report.append("gone    ").append(folder).append('\n');
+                    continue;
+                }
+                if (f[0].equals("parent")) {
+                    ParentAcl.revoke(folder, f[1]);
+                } else {
+                    Result r = run(List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/remove:g", "*" + f[1], "/Q"));
+                    if (r.code != 0) throw new IOException("icacls exit " + r.code + ": " + r.out.strip());
+                }
+                report.append("removed ").append(f[0]).append(' ').append(folder).append('\n');
+            } catch (Throwable t) {
+                keep.add(line);
+                report.append("FAILED  ").append(folder).append(": ").append(t.getMessage()).append('\n');
+            }
+        }
+        Files.write(manifest, keep, StandardCharsets.UTF_8);
+        return report.toString();
     }
 
     record Ace(Set<String> flags, Set<String> rights) {}
@@ -64,6 +120,7 @@ final class Grants {
         String acl = acl(f);
         for (Ace ace : wanted) {
             if (acl != null && hasAllow(acl, f, sid, ace)) continue;
+            record(write ? "write" : "read", sid, f);
             Result r = run(grantCommand(systemRoot, sid, f, ace));
             if (r.code == 0) continue;
             // Read-only folders we don't own (a JDK in Program Files) are often readable by every AppContainer already.
@@ -80,15 +137,22 @@ final class Grants {
      * names, sizes and dates of entries in those parent folders, never file contents. Folders Sean doesn't own
      * (C:\ and C:\Users) need it once from an admin terminal; until then nothing starts.
      */
-    synchronized void ensureParents(String capSid, Path folder) throws WorkbenchException, IOException {
+    /**
+     * Inside the VCC workspace a parent folder gets an entry for this one sandbox ({@code boxSid}), so one sandbox
+     * can't list the names in another's folders. Outside it (C:\\, C:\\Users, your user folder) the shared
+     * capability is used, so the one-time admin step covers every sandbox.
+     */
+    synchronized void ensureParents(String capSid, String boxSid, Path folder) throws WorkbenchException, IOException {
         List<Path> missing = new ArrayList<>();
         for (Path p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) {
+            String who = workspace != null && p.startsWith(workspace) ? boxSid : capSid;
             try {
                 String sddl = ParentAcl.read(p);
-                if (ParentAcl.has(sddl, capSid)) continue;
+                if (ParentAcl.has(sddl, who)) continue;
                 String acl = acl(p);
                 if (acl != null && everyAppContainer(acl, p, Set.of("RX", "R", "M", "F"))) continue;
-                if (ParentAcl.grant(p, capSid, backupDir)) continue;
+                record("parent", who, p);
+                if (ParentAcl.grant(p, who, backupDir)) continue;
             } catch (WorkbenchException | IOException e) {
                 throw e;
             } catch (Throwable t) {
@@ -101,6 +165,10 @@ final class Grants {
                     + ", and only an administrator can allow that for these Windows folders. Run workbench_status for the exact"
                     + " one-time command, what it changes and how to undo it. Nothing was started.");
         }
+    }
+
+    synchronized void ensureParents(String capSid, Path folder) throws WorkbenchException, IOException {
+        ensureParents(capSid, capSid, folder);
     }
 
     static List<String> adminCommand(String capSid, Path folder) {
