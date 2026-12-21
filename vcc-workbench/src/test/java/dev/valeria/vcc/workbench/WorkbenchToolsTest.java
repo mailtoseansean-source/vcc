@@ -118,7 +118,58 @@ public class WorkbenchToolsTest {
         String c = call("server_create", "{\"name\":\"test1\",\"jar\":\"paper-1.21.11-41.jar\"}");
         assertFalse(c, c.startsWith("ERROR"));
         String e = call("server_accept_eula", "{\"name\":\"test1\"}");
-        assertFalse(e, e.startsWith("ERROR"));
+        assertFalse(e, e.startsWith("ERROR"));        Files.createDirectories(root.resolve("test-servers/test1/cache"));
+        Files.writeString(root.resolve("test-servers/test1/cache/mojang_1.21.11.jar"), "jar");
+    }
+
+    private String onlineMode() throws Exception {
+        return Files.readAllLines(root.resolve("test-servers/test1/server.properties")).stream()
+                .filter(l -> l.startsWith("online-mode=")).findFirst().orElse("");
+    }
+
+    @Test public void serversAreOfflineByDefaultWithOnlineModeOff() throws Exception {
+        readyServer();
+        int before = asked.size();
+        String s = call("server_start", "{\"name\":\"test1\"}");
+        assertTrue(s, s.contains("offline, online-mode off"));
+        assertEquals(before, asked.size());
+        assertEquals("online-mode=false", onlineMode());
+        call("server_stop", "{\"name\":\"test1\"}");
+    }
+
+    @Test public void internetNeedsAllowEverySessionAndTurnsOnlineModeOn() throws Exception {
+        readyServer();
+        String s = call("server_start", "{\"name\":\"test1\",\"internet\":true}");
+        assertTrue(s, s.contains("WITH internet"));
+        assertTrue(asked.get(asked.size() - 1).startsWith("Allow internet"));
+        assertEquals("online-mode=true", onlineMode());
+        call("server_stop", "{\"name\":\"test1\"}");
+        int before = asked.size();
+        call("server_start", "{\"name\":\"test1\"}");
+        assertEquals(before, asked.size());
+        assertEquals("online-mode=false", onlineMode());
+        call("server_stop", "{\"name\":\"test1\"}");
+    }
+
+    @Test public void deniedInternetDoesNotStart() throws Exception {
+        readyServer();
+        answer = false;
+        assertTrue(call("server_start", "{\"name\":\"test1\",\"internet\":true}").startsWith("ERROR"));
+        assertTrue(call("server_log", "{\"name\":\"test1\"}").startsWith("ERROR"));
+    }
+
+    @Test public void offlineFirstStartWithoutMojangFileIsRefused() throws Exception {
+        readyServer();
+        Files.delete(root.resolve("test-servers/test1/cache/mojang_1.21.11.jar"));
+        assertTrue(call("server_start", "{\"name\":\"test1\"}").contains("internet: true"));
+    }
+
+    @Test public void buildsRunInTheirOwnSandboxFolders() throws Exception {
+        fakeProject("hello");
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertTrue(Files.isDirectory(root.resolve("sandboxes/vcc.build.mods.hello/home")));
+        assertTrue(Files.isDirectory(root.resolve("sandboxes/vcc.build.mods.hello/tmp")));
+        assertTrue(call("workbench_status", "{}").contains("Isolation: NONE"));
     }
 
     @Test public void eulaNeedsSeansAllowAndLinksTheEula() throws Exception {

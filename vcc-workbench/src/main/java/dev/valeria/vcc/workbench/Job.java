@@ -14,14 +14,14 @@ public final class Job {
     private final Path log;
     private final Instant started;
     private final Duration limit;
-    private final Process process;
+    private final dev.valeria.vcc.workbench.sandbox.Proc process;
     private volatile State state = State.RUNNING;
     private volatile Integer exitCode;
     private volatile Instant ended;
     private volatile boolean killing;
     private final java.io.Writer console;
 
-    Job(String id, String kind, Path log, Instant started, Duration limit, Process process, java.io.Writer console) {
+    Job(String id, String kind, Path log, Instant started, Duration limit, dev.valeria.vcc.workbench.sandbox.Proc process, java.io.Writer console) {
         this.console = console;
         this.id = id;
         this.kind = kind;
@@ -38,7 +38,12 @@ public final class Job {
     public Duration limit() { return limit; }
     public State state() { return state; }
     public Integer exitCode() { return exitCode; }
-    Process process() { return process; }
+    dev.valeria.vcc.workbench.sandbox.Proc process() { return process; }
+
+    /** What Windows actually enforces on this job. */
+    public String enforcement() { return process.enforcement(); }
+
+    public String stats() { return process.stats(); }
 
     public Duration elapsed() {
         return Duration.between(started, ended == null ? Instant.now() : ended);

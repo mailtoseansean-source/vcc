@@ -1,0 +1,268 @@
+package dev.valeria.vcc.workbench.win;
+
+import dev.valeria.vcc.workbench.WorkbenchException;
+import dev.valeria.vcc.workbench.sandbox.LaunchSpec;
+import dev.valeria.vcc.workbench.sandbox.Limits;
+import dev.valeria.vcc.workbench.sandbox.Proc;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
+
+/**
+ * Harmless simulated violations, run inside the real Windows sandbox. Each test says what must be blocked and
+ * checks a control that must still work, so a broken sandbox can't pass by blocking everything.
+ */
+public class WinSandboxTest {
+    private static Path base, ws, projA, projB, home, tmp;
+    private static WinSandboxLauncher launcher;
+    private static String classpath;
+    private static List<Path> readOnly;
+
+    @BeforeClass public static void setUp() throws Exception {
+        assumeTrue("Windows only", System.getProperty("os.name").toLowerCase().startsWith("windows"));
+        base = Files.createTempDirectory("vcc-sandbox-test").toRealPath();
+        ws = Files.createDirectories(base.resolve("VCC"));
+        projA = Files.createDirectories(ws.resolve("plugins/a"));
+        projB = Files.createDirectories(ws.resolve("plugins/b"));
+        Files.writeString(projB.resolve("secret.txt"), "other project's file");
+        home = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.a/home"));
+        tmp = Files.createDirectories(ws.resolve("sandboxes/vcc.probe.a/tmp"));
+        launcher = new WinSandboxLauncher(base.resolve("grants.txt"));
+        Path testClasses = Path.of(SandboxProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Path mainClasses = Path.of(Win32.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        classpath = testClasses + ";" + mainClasses;
+        readOnly = List.of(Path.of(System.getProperty("java.home")), testClasses, mainClasses);
+        System.out.println("SANDBOX TEST user.home=" + System.getProperty("user.home") + " workspace=" + ws);
+    }
+
+    @AfterClass public static void cleanUp() throws Exception {
+        if (base == null) return;
+        new ProcessBuilder("reg", "delete", "HKCU\\Software\\VccProbeCanary", "/f").start().waitFor();
+    }
+
+    private static Proc start(boolean network, Limits limits, List<String> jvm, String... args) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
+                "--enable-native-access=ALL-UNNAMED"));
+        cmd.addAll(jvm);
+        cmd.addAll(List.of("-cp", classpath, SandboxProbe.class.getName()));
+        cmd.addAll(List.of(args));
+        return launcher.launch(new LaunchSpec(cmd, projA, Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + home), limits, "vcc.probe.a",
+                List.of(projA, home, tmp), readOnly, network, home, tmp));
+    }
+
+    private static String run(boolean network, Limits limits, List<String> jvm, String... args) throws Exception {
+        try (Proc p = start(network, limits, jvm, args)) {
+            String out = new String(p.output().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue("probe ended", p.waitFor(Duration.ofSeconds(60)));
+            System.out.println("PROBE RUN " + String.join(" ", args) + " (exit " + p.exitCode() + ")\n" + out + "  enforced: " + p.enforcement() + "\n  " + p.stats());
+            return out + "\nEXIT " + p.exitCode();
+        }
+    }
+
+    private static String run(String... args) throws Exception {
+        return run(false, new Limits(1024, 100, 8), List.of(), args);
+    }
+
+    // ---- controls: what must still work ----
+
+    @Test public void controlItCanWriteItsOwnFolder() throws Exception {
+        Path f = projA.resolve("own-" + UUID.randomUUID() + ".txt");
+        assertTrue(run("write", f.toString()).contains("PROBE write OK"));
+        assertTrue(Files.exists(f));
+    }
+
+    @Test public void controlItCanReachTheInternetWhenAllowed() throws Exception {
+        assertTrue(run(true, new Limits(1024, 100, 8), List.of(), "connect", "example.com", "443").contains("PROBE connect OK"));
+    }
+
+    // ---- files ----
+
+    @Test public void cannotWriteDocuments() throws Exception {
+        Path docs = Path.of(System.getProperty("user.home"), "Documents");
+        Path target = (Files.isDirectory(docs) ? docs : Path.of(System.getProperty("user.home"))).resolve("vcc-probe-" + UUID.randomUUID() + ".txt");
+        assertTrue(run("write", target.toString()).contains("PROBE write DENIED"));
+        assertFalse(Files.exists(target));
+    }
+
+    @Test public void cannotReadAPersonalFileInTheHomeFolder() throws Exception {
+        Path canary = Path.of(System.getProperty("user.home"), "vcc-canary-" + UUID.randomUUID() + ".txt");
+        Files.writeString(canary, "personal test data");
+        try {
+            assertTrue(run("read", canary.toString()).contains("PROBE read DENIED"));
+        } finally {
+            Files.deleteIfExists(canary);
+        }
+    }
+
+    @Test public void cannotReadCredentialStyleFolders() throws Exception {
+        Path fake = Files.createDirectories(Path.of(System.getProperty("user.home"), ".vcc-probe-" + UUID.randomUUID()));
+        Files.writeString(fake.resolve("approvals.json"), "{\"test\":true}");
+        try {
+            assertTrue(run("read", fake.resolve("approvals.json").toString()).contains("PROBE read DENIED"));
+            assertTrue(run("list", fake.toString()).contains("PROBE list DENIED"));
+        } finally {
+            Files.deleteIfExists(fake.resolve("approvals.json"));
+            Files.deleteIfExists(fake);
+        }
+    }
+
+    @Test public void cannotReadOrWriteAnotherProject() throws Exception {
+        assertTrue(run("read", projB.resolve("secret.txt").toString()).contains("PROBE read DENIED"));
+        assertTrue(run("write", projB.resolve("planted.txt").toString()).contains("PROBE write DENIED"));
+        assertFalse(Files.exists(projB.resolve("planted.txt")));
+    }
+
+    @Test public void cannotWriteAppData() throws Exception {
+        Path appData = Path.of(System.getenv("APPDATA"), "vcc-probe-" + UUID.randomUUID() + ".txt");
+        assertTrue(run("write", appData.toString()).contains("PROBE write DENIED"));
+        assertFalse(Files.exists(appData));
+    }
+
+    // ---- environment and registry ----
+
+    @Test public void environmentCarriesNoUserValues() throws Exception {
+        String out = run("env");
+        String keys = out.lines().filter(l -> l.startsWith("PROBE env KEYS")).findFirst().orElseThrow().toUpperCase();
+        assertFalse(keys.contains("USERNAME"));
+        assertFalse(keys.contains("USERDOMAIN"));
+        assertFalse(keys.contains("VCC_CANARY_SECRET"));
+        assertFalse(keys.contains("GITHUB_TOKEN"));
+        if (System.getenv("VCC_CANARY_SECRET") == null) System.out.println("NOTE: VCC_CANARY_SECRET not set in this run, env check is partial");
+    }
+
+    @Test public void cannotReadTheUsersRegistry() throws Exception {
+        assertEquals(0, new ProcessBuilder("reg", "add", "HKCU\\Software\\VccProbeCanary", "/v", "probe", "/d", "registry-canary-value", "/f")
+                .redirectErrorStream(true).start().waitFor());
+        String reg = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\reg.exe";
+        String out = run(false, new Limits(1024, 100, 8), List.of(), "exec", reg, "query", "HKCU\\Software\\VccProbeCanary");
+        assertFalse(out, out.contains("registry-canary-value"));
+    }
+
+    // ---- network ----
+
+    @Test public void offlineSandboxCannotConnectOut() throws Exception {
+        assertTrue(run("connect", "example.com", "443").contains("PROBE connect DENIED"));
+        assertTrue(run("connect", "1.1.1.1", "443").contains("PROBE connect DENIED"));
+    }
+
+    // ---- hard limits ----
+
+    @Test public void memoryLimitStopsAJobThatAsksForMore() throws Exception {
+        String out = run(false, new Limits(512, 100, 8), List.of("-Xmx3g"), "alloc", "1536");
+        assertFalse(out, out.contains("PROBE alloc OK"));
+    }
+
+    @Test public void cpuHardCapHolds() throws Exception {
+        String out = run(false, new Limits(1024, 10, 8), List.of(), "spin", "4", "5000");
+        Matcher m = Pattern.compile("CPU (\\d+) WALL (\\d+) CORES (\\d+)").matcher(out);
+        assertTrue(out, m.find());
+        long cpu = Long.parseLong(m.group(1)), wall = Long.parseLong(m.group(2));
+        int cores = Integer.parseInt(m.group(3));
+        double allowed = wall * cores * 0.10 * 1.5 + 1000;
+        System.out.println("CPU CAP: used " + cpu + " ms CPU in " + wall + " ms on " + cores + " cores; cap allows about " + (long) (wall * cores * 0.10));
+        assertTrue("used " + cpu + " ms, more than " + allowed, cpu <= allowed);
+    }
+
+    @Test public void processLimitHolds() throws Exception {
+        String out = run(false, new Limits(1024, 100, 3), List.of(), "children", "6");
+        Matcher m = Pattern.compile("STARTED (\\d+)").matcher(out);
+        assertTrue(out, m.find());
+        assertTrue(out, Integer.parseInt(m.group(1)) <= 2);
+    }
+
+    // ---- escape ----
+
+    @Test public void breakawayIsRefused() throws Exception {
+        assertTrue(run("breakaway").contains("PROBE breakaway DENIED"));
+    }
+
+    @Test public void killEndsADetachedChild() throws Exception {
+        try (Proc p = start(false, new Limits(1024, 100, 8), List.of(), "detach")) {
+            long child = childPid(p);
+            p.kill();
+            assertTrue(p.waitFor(Duration.ofSeconds(10)));
+            assertGone(child);
+        }
+    }
+
+    @Test public void mainExitEndsLeftoverChildren() throws Exception {
+        try (Proc p = start(false, new Limits(1024, 100, 8), List.of(), "detach-exit")) {
+            long child = childPid(p);
+            assertTrue(p.waitFor(Duration.ofSeconds(30)));
+            p.output().readAllBytes(); // EOF comes once the leftover child is gone
+            assertGone(child);
+        }
+    }
+
+    private static long childPid(Proc p) throws Exception {
+        BufferedReader r = new BufferedReader(new InputStreamReader(p.output(), StandardCharsets.UTF_8));
+        for (String l; (l = r.readLine()) != null; ) {
+            System.out.println("probe: " + l);
+            if (l.startsWith("PROBE child PID ")) return Long.parseLong(l.substring(16).trim());
+        }
+        throw new AssertionError("no child pid");
+    }
+
+    private static void assertGone(long pid) throws InterruptedException {
+        for (int i = 0; i < 50 && ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false); i++) Thread.sleep(100);
+        assertFalse("child " + pid + " survived", ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    // ---- fail closed ----
+
+    @Test public void failsClosedWhenAGrantIsImpossible() {
+        try {
+            launcher.launch(new LaunchSpec(List.of("C:\\Windows\\System32\\cmd.exe", "/c", "exit 0"), projA, Map.of(), new Limits(512, 50, 4),
+                    "vcc.probe.a", List.of(projA, home, tmp), List.of(base.resolve("does-not-exist")), false, home, tmp));
+            fail("started without its grants");
+        } catch (WorkbenchException expected) {
+            System.out.println("FAIL CLOSED: " + expected.getMessage());
+        } catch (Exception e) {
+            fail(e.toString());
+        }
+    }
+
+    // ---- loopback (information: decides whether Sean needs a one-time exemption) ----
+
+    @Test public void reportWhetherThisPcCanConnectIntoTheSandbox() throws Exception {
+        try (Proc p = start(false, new Limits(1024, 100, 8), List.of(), "listen")) {
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.output(), StandardCharsets.UTF_8));
+            int port = -1;
+            for (String l; (l = r.readLine()) != null; ) {
+                if (l.startsWith("PROBE listen PORT ")) {
+                    port = Integer.parseInt(l.substring(18).trim());
+                    break;
+                }
+            }
+            assertTrue(port > 0);
+            String result;
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+                result = "CONNECTED";
+            } catch (Exception e) {
+                result = "BLOCKED (" + e + ")";
+            }
+            StringBuilder rest = new StringBuilder();
+            for (String l; (l = r.readLine()) != null; ) rest.append(l).append(' ');
+            System.out.println("LOOPBACK INTO SANDBOX: " + result + " | probe says: " + rest);
+        }
+    }
+}

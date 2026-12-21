@@ -23,6 +23,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import dev.valeria.vcc.workbench.sandbox.LaunchSpec;
+import dev.valeria.vcc.workbench.sandbox.Launcher;
+import dev.valeria.vcc.workbench.sandbox.Limits;
+import dev.valeria.vcc.workbench.sandbox.PlainLauncher;
+import dev.valeria.vcc.workbench.sandbox.Proc;
+
 /** Starts process trees, enforces time limits and the emergency stop, and kills whole trees. */
 public final class JobRunner implements AutoCloseable {
     private static final DateTimeFormatter ID = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
@@ -39,14 +45,21 @@ public final class JobRunner implements AutoCloseable {
 
     static final long DEFAULT_MAX_LOG_BYTES = 50L * 1024 * 1024;
     private final long maxLogBytes;
+    private final Launcher launcher;
 
+    /** Plain processes: tests only. */
     public JobRunner(Path logsDir, StopSwitch stop, WorkbenchLog log) {
-        this(logsDir, stop, log, DEFAULT_MAX_LOG_BYTES);
+        this(logsDir, stop, log, DEFAULT_MAX_LOG_BYTES, new PlainLauncher());
+    }
+
+    public JobRunner(Path logsDir, StopSwitch stop, WorkbenchLog log, long maxLogBytes) {
+        this(logsDir, stop, log, maxLogBytes, new PlainLauncher());
     }
 
     /** {@code maxLogBytes}: a job's log stops growing here; the rest of its output is read and dropped. */
-    public JobRunner(Path logsDir, StopSwitch stop, WorkbenchLog log, long maxLogBytes) {
+    public JobRunner(Path logsDir, StopSwitch stop, WorkbenchLog log, long maxLogBytes, Launcher launcher) {
         this.maxLogBytes = maxLogBytes;
+        this.launcher = launcher;
         this.jobsDir = logsDir.resolve("jobs");
         this.stop = stop;
         this.log = log;
@@ -55,28 +68,42 @@ public final class JobRunner implements AutoCloseable {
 
     public Job start(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
             throws WorkbenchException, IOException {
-        return start(kind, command, dir, env, limit, false);
+        return start(kind, testSpec(command, dir, env), limit, false);
+    }
+
+    public Job start(String kind, LaunchSpec spec, Duration limit) throws WorkbenchException, IOException {
+        return start(kind, spec, limit, false);
+    }
+
+    public Job startConsole(String kind, LaunchSpec spec, Duration limit) throws WorkbenchException, IOException {
+        return start(kind, spec, limit, true);
+    }
+
+    public String launcherDescription() {
+        return launcher.describe();
+    }
+
+    private static LaunchSpec testSpec(List<String> command, Path dir, Map<String, String> env) {
+        return new LaunchSpec(command, dir, env, Limits.BUILD, "vcc.test", List.of(dir), List.of(), true);
     }
 
     /** Like {@link #start}, but the job keeps a console Claude can type into with {@link Job#send}. */
     public Job startConsole(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
             throws WorkbenchException, IOException {
-        return start(kind, command, dir, env, limit, true);
+        return start(kind, testSpec(command, dir, env), limit, true);
     }
 
-    private Job start(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit, boolean console)
+    private Job start(String kind, LaunchSpec spec, Duration limit, boolean console)
             throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
         if (blocked.isPresent()) throw new WorkbenchException(blocked.get());
         String id = kind + "-" + LocalDateTime.now().format(ID) + "-" + counter.incrementAndGet();
         Files.createDirectories(jobsDir);
         Path logFile = jobsDir.resolve(id + ".log");
-        ProcessBuilder pb = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true);
-        pb.environment().putAll(env);
-        Process p = pb.start();
+        Proc p = launcher.launch(spec); // fails closed: throws if any limit or restriction can't be applied
         java.io.Writer in = null;
-        if (console) in = new java.io.OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8);
-        else p.getOutputStream().close(); // build jobs get no console input
+        if (console) in = new java.io.OutputStreamWriter(p.input(), StandardCharsets.UTF_8);
+        else p.input().close(); // build jobs get no console input
         Job job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
         jobs.put(id, job);
         Thread pump = new Thread(() -> pump(job), "vcc-workbench-" + id);
@@ -84,8 +111,11 @@ public final class JobRunner implements AutoCloseable {
         pump.start();
         JsonObject d = new JsonObject();
         d.addProperty("id", id);
-        d.addProperty("command", String.join(" ", command));
-        d.addProperty("dir", dir.toString());
+        d.addProperty("command", String.join(" ", spec.command()));
+        d.addProperty("dir", spec.dir().toString());
+        d.addProperty("sandbox", spec.sandboxName());
+        d.addProperty("network", spec.network());
+        d.addProperty("enforcement", p.enforcement());
         d.addProperty("limitSeconds", limit.toSeconds());
         log.event("job_start", d);
         return job;
@@ -93,7 +123,7 @@ public final class JobRunner implements AutoCloseable {
 
     private void pump(Job job) {
         // Lines of at most Redactor.MAX_LINE characters, redacted before they touch the disk, up to maxLogBytes.
-        try (java.io.Reader in = new InputStreamReader(job.process().getInputStream(), StandardCharsets.UTF_8);
+        try (java.io.Reader in = new InputStreamReader(job.process().output(), StandardCharsets.UTF_8);
              BufferedWriter out = Files.newBufferedWriter(job.log(), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
             char[] buf = new char[8192];
             StringBuilder line = new StringBuilder();
@@ -127,7 +157,14 @@ public final class JobRunner implements AutoCloseable {
             // the process was killed; its output ends here
         }
         try {
-            int code = job.process().waitFor();
+            while (!job.process().waitFor(Duration.ofSeconds(1))) { /* output closed early; keep waiting for the exit */ }
+            int code = job.process().exitCode();
+            // Ends anything the main process left behind in its job, then releases the handles.
+            try {
+                job.process().close();
+            } catch (IOException ignored) {
+                // nothing more to release
+            }
             if (!job.killing()) job.finish(code == 0 ? Job.State.DONE : Job.State.FAILED, code);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -178,18 +215,9 @@ public final class JobRunner implements AutoCloseable {
     /** Kills the tree first, so a caller woken by the end state never sees a live child. */
     private void kill(Job j, Job.State as) {
         j.markKilling();
-        ProcessHandle h = j.process().toHandle();
-        List<ProcessHandle> tree = h.descendants().toList();
-        killTree(h);
-        for (ProcessHandle c : tree) {
-            try {
-                c.onExit().get(5, TimeUnit.SECONDS);
-            } catch (Exception ignored) {
-                // gone or unkillable; nothing more to do from here
-            }
-        }
+        j.process().kill();
         try {
-            j.process().waitFor(5, TimeUnit.SECONDS);
+            j.process().waitFor(Duration.ofSeconds(5));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

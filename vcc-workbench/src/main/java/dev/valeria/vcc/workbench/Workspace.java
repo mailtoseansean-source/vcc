@@ -13,7 +13,7 @@ import java.util.stream.Stream;
 public final class Workspace {
     public static final List<String> LAYOUT = List.of("plugins", "mods", "source", "models", "textures",
             "resourcepacks", "schematics", "test-servers", "downloads", "backups", "docs", "logs", "builds",
-            "test-results");
+            "test-results", "sandboxes");
     /** Folders whose direct children can be Gradle projects. */
     public static final List<String> PROJECT_PARENTS = List.of("plugins", "mods", "source");
 

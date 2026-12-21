@@ -111,6 +111,30 @@ public final class TestServers {
         }
     }
 
+    /** Paper's launcher downloads Mojang's server jar into cache/ on the first start. */
+    public static boolean hasMojangJar(Path dir) throws IOException {
+        Path cache = dir.resolve("cache");
+        if (!Files.isDirectory(cache)) return false;
+        try (Stream<Path> s = Files.list(cache)) {
+            return s.anyMatch(f -> f.getFileName().toString().matches("mojang_.*\\.jar"));
+        }
+    }
+
+    /** online-mode follows the session's internet: with no internet Mojang can't check logins. */
+    public static void setOnlineMode(Path dir, boolean online) throws IOException {
+        Path f = dir.resolve("server.properties");
+        List<String> lines = new ArrayList<>(Files.readAllLines(f));
+        boolean found = false;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).trim().startsWith("online-mode=")) {
+                lines.set(i, "online-mode=" + online);
+                found = true;
+            }
+        }
+        if (!found) lines.add("online-mode=" + online);
+        Files.write(f, lines);
+    }
+
     public static List<String> startCommand(Path java21, Path dir, int memoryMb) throws WorkbenchException, IOException {
         return List.of(java21.resolve("bin").resolve(JavaLocator.javaExe()).toString(),
                 "-Xms" + Math.min(1024, memoryMb) + "M", "-Xmx" + memoryMb + "M", "-jar", jar(dir), "--nogui");

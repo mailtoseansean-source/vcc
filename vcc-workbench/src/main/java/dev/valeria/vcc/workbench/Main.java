@@ -27,11 +27,13 @@ public final class Main {
         String root = null;
         Optional<Path> java = Optional.empty();
         boolean anyParent = false;
+        boolean unsandboxed = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--root" -> root = args[++i];
                 case "--java21" -> java = Optional.of(Path.of(args[++i]));
                 case "--allow-any-parent" -> anyParent = true;
+                case "--allow-unsandboxed" -> unsandboxed = true;
                 default -> fail("Unknown option " + args[i]);
             }
         }
@@ -47,19 +49,47 @@ public final class Main {
         Clock clock = Clock.systemDefaultZone();
         WorkbenchLog log = new WorkbenchLog(logs, clock);
         StopSwitch stop = new StopSwitch(ws.root());
-        JobRunner runner = new JobRunner(logs, stop, log);
+        dev.valeria.vcc.workbench.sandbox.Launcher launcher = chooseLauncher(unsandboxed);
+        JobRunner runner = new JobRunner(logs, stop, log, JobRunner.DEFAULT_MAX_LOG_BYTES, launcher);
         Runtime.getRuntime().addShutdownHook(new Thread(runner::close));
         Optional<Path> javaOverride = java;
         Optional<Path> java21 = JavaLocator.find21(javaOverride, JavaLocator.DEFAULT_SEARCH);
         ToolRegistry registry = new ToolRegistry();
         new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new WindowApprovals(approvalsFile().getParent().resolve("asks"), Duration.ofSeconds(ApprovalWindow.TIMEOUT_SECONDS + 10), WindowApprovals.defaultLauncher()),
                 () -> java21, clock, Duration.ofSeconds(50)).register(registry);
-        log.event("start", new com.google.gson.JsonObject());
+        com.google.gson.JsonObject started = new com.google.gson.JsonObject();
+        started.addProperty("version", version());
+        started.addProperty("java", Runtime.version().toString());
+        started.addProperty("isolation", launcher.describe());
+        log.event("start", started);
         System.err.println("[vcc-workbench] workspace " + ws.root() + ", Java 21 " + java21.map(Path::toString).orElse("NOT FOUND"));
         McpProtocol protocol = new McpProtocol(registry, Optional::empty, "vcc-workbench", version(),
-                "Local build helper for Sean's VCC workspace. Only listed jobs; changed build scripts need Sean's Allow. Not sandboxed.");
+                "Local build helper for Sean's VCC workspace. Only listed jobs; changed build scripts need Sean's Allow. Jobs run in a Windows sandbox; workbench_status says what is enforced.");
         StdioServer.run(new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8)), out, protocol);
         runner.close();
+    }
+
+    /**
+     * Windows: the AppContainer + Job Object launcher, or a launcher that refuses everything if it can't load.
+     * Elsewhere: refuse, unless --allow-unsandboxed (development only).
+     */
+    static dev.valeria.vcc.workbench.sandbox.Launcher chooseLauncher(boolean unsandboxed) {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+        if (!windows) {
+            return unsandboxed ? new dev.valeria.vcc.workbench.sandbox.PlainLauncher()
+                    : new dev.valeria.vcc.workbench.sandbox.RefusingLauncher("not Windows; start with --allow-unsandboxed for development only");
+        }
+        if (Runtime.version().feature() < 22) {
+            return new dev.valeria.vcc.workbench.sandbox.RefusingLauncher("the helper must run on Java 22 or newer (Java 25 recommended); it is on " + Runtime.version());
+        }
+        try {
+            Path grants = approvalsFile().getParent().resolve("grants.txt");
+            return (dev.valeria.vcc.workbench.sandbox.Launcher) Class.forName("dev.valeria.vcc.workbench.win.WinSandboxLauncher")
+                    .getConstructor(Path.class).newInstance(grants);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null ? ite.getCause() : e;
+            return new dev.valeria.vcc.workbench.sandbox.RefusingLauncher("couldn't load the Windows sandbox: " + cause);
+        }
     }
 
     /** Kept outside the workspace so a build can't approve its own changes by editing a file next to it. */

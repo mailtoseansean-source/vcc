@@ -14,9 +14,8 @@ dependencies {
 	testImplementation 'junit:junit:4.13.2'
 }
 
-java {
-	sourceCompatibility = JavaVersion.VERSION_21
-	targetCompatibility = JavaVersion.VERSION_21
+tasks.withType(JavaCompile).configureEach {
+	options.release = 25
 }
 
 base {
@@ -25,7 +24,8 @@ base {
 
 jar {
 	manifest {
-		attributes 'Main-Class': 'dev.valeria.vcc.workbench.Main', 'Implementation-Version': project.version
+		attributes 'Main-Class': 'dev.valeria.vcc.workbench.Main', 'Implementation-Version': project.version,
+				'Enable-Native-Access': 'ALL-UNNAMED'
 	}
 	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 	dependsOn configurations.runtimeClasspath
@@ -35,8 +35,17 @@ jar {
 }
 
 test {
+	jvmArgs '--enable-native-access=ALL-UNNAMED'
+	// The Windows sandbox probes only run on Windows; ./gradlew :vcc-workbench:test -PwinOnly runs just them.
+	if (project.hasProperty('winOnly')) {
+		filter { includeTestsMatching 'dev.valeria.vcc.workbench.win.*' }
+	} else if (System.getProperty('os.name').toLowerCase().startsWith('windows')) {
+		// the other tests use sh and Linux paths
+		filter { includeTestsMatching 'dev.valeria.vcc.workbench.win.*' }
+	}
 	testLogging {
-		events 'failed'
+		events 'passed', 'skipped', 'failed'
+		showStandardStreams = true
 		exceptionFormat 'full'
 	}
 	afterSuite { desc, result ->

@@ -1,0 +1,215 @@
+package dev.valeria.vcc.workbench.win;
+
+import dev.valeria.vcc.workbench.sandbox.Proc;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.time.Duration;
+
+import static dev.valeria.vcc.workbench.win.Win32.*;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+/**
+ * A process running in its own Job Object and AppContainer. Closing it closes the job handle, and because the
+ * job has KILL_ON_JOB_CLOSE, Windows ends every process still in it. If the helper itself dies, Windows closes
+ * the handle and the same happens.
+ */
+final class WinProc implements Proc {
+    private static final int BUF = 64 * 1024;
+    private final Arena arena = Arena.ofShared();
+    private final Object lock = new Object();
+    private final MemorySegment job;
+    private final MemorySegment process;
+    private final MemorySegment outRead;
+    private MemorySegment inWrite;
+    private final long pid;
+    private final String enforcement;
+    private volatile Integer exit;
+    private volatile boolean closed;
+    private volatile String finalStats = "";
+    private final InputStream output;
+    private final OutputStream input;
+
+    WinProc(MemorySegment job, MemorySegment process, MemorySegment outRead, MemorySegment inWrite, long pid, String enforcement) {
+        this.job = job;
+        this.process = process;
+        this.outRead = outRead;
+        this.inWrite = inWrite;
+        this.pid = pid;
+        this.enforcement = enforcement;
+        MemorySegment rbuf = arena.allocate(BUF, 8);
+        MemorySegment rcount = arena.allocate(JAVA_INT);
+        MemorySegment rstate = arena.allocate(CAPTURE);
+        this.output = new InputStream() {
+            @Override public int read() throws IOException {
+                byte[] one = new byte[1];
+                int n = read(one, 0, 1);
+                return n < 0 ? -1 : one[0] & 0xFF;
+            }
+
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                if (len == 0) return 0;
+                if (closed) return -1;
+                while (true) {
+                    int ok;
+                    try {
+                        ok = (int) ReadFile.invoke(rstate, outRead, rbuf, Math.min(len, BUF), rcount, MemorySegment.NULL);
+                    } catch (Throwable t) {
+                        throw new IOException(t);
+                    }
+                    if (ok == 0) {
+                        int e = lastError(rstate);
+                        if (e == ERROR_BROKEN_PIPE) return -1; // every writer ended
+                        throw new IOException(fail("ReadFile", e).getMessage());
+                    }
+                    int got = rcount.get(JAVA_INT, 0);
+                    if (got > 0) {
+                        MemorySegment.copy(rbuf, JAVA_BYTE, 0, b, off, got);
+                        return got;
+                    }
+                }
+            }
+        };
+        this.input = new OutputStream() {
+            @Override public void write(int b) throws IOException {
+                write(new byte[]{(byte) b}, 0, 1);
+            }
+
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                synchronized (lock) {
+                    if (closed || isNull(inWrite)) throw new IOException("The process's input is closed.");
+                    try (Arena a = Arena.ofConfined()) {
+                        MemorySegment buf = a.allocate(Math.max(1, len));
+                        MemorySegment.copy(b, off, buf, JAVA_BYTE, 0, len);
+                        MemorySegment n = a.allocate(JAVA_INT);
+                        MemorySegment st = a.allocate(CAPTURE);
+                        int done = 0;
+                        while (done < len) {
+                            int ok = (int) WriteFile.invoke(st, inWrite, buf.asSlice(done), len - done, n, MemorySegment.NULL);
+                            if (ok == 0) throw new IOException(fail("WriteFile", lastError(st)).getMessage());
+                            done += n.get(JAVA_INT, 0);
+                        }
+                    } catch (IOException e) {
+                        throw e;
+                    } catch (Throwable t) {
+                        throw new IOException(t);
+                    }
+                }
+            }
+
+            @Override public void close() {
+                synchronized (lock) {
+                    closeQuietly(inWrite);
+                    inWrite = MemorySegment.NULL;
+                }
+            }
+        };
+    }
+
+    /**
+     * When the main process ends, whatever it left running in the job is ended too (after a 2 s grace), so a stray
+     * child can't keep the job's output open or outlive the job.
+     */
+    void watchMainExit() {
+        Thread t = new Thread(() -> {
+            try {
+                while (!waitFor(Duration.ofMinutes(10))) {
+                    if (closed) return;
+                }
+                Thread.sleep(2000);
+                kill();
+            } catch (InterruptedException ignored) {
+                // helper shutting down; close() ends the job
+            }
+        }, "vcc-workbench-exit-" + pid);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    @Override public InputStream output() { return output; }
+    @Override public OutputStream input() { return input; }
+    @Override public long pid() { return pid; }
+    @Override public String enforcement() { return enforcement; }
+
+    @Override public boolean waitFor(Duration max) throws InterruptedException {
+        if (exit != null) return true;
+        if (closed) return true;
+        long ms = Math.max(0, Math.min(max.toMillis(), Integer.MAX_VALUE - 1L));
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            int r = (int) WaitForSingleObject.invoke(st, process, (int) ms);
+            if (r == WAIT_TIMEOUT) return false;
+            if (r != WAIT_OBJECT_0) return false;
+            MemorySegment code = a.allocate(JAVA_INT);
+            int ok = (int) GetExitCodeProcess.invoke(st, process, code);
+            exit = ok == 0 ? -1 : code.get(JAVA_INT, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @Override public int exitCode() {
+        if (exit == null) throw new IllegalStateException("still running");
+        return exit;
+    }
+
+    @Override public void kill() {
+        synchronized (lock) {
+            if (closed) return;
+            try (Arena a = Arena.ofConfined()) {
+                int ignored = (int) TerminateJobObject.invoke(a.allocate(CAPTURE), job, 1);
+            } catch (Throwable ignored) {
+                // close() still ends the job through KILL_ON_JOB_CLOSE
+            }
+        }
+    }
+
+    @Override public String stats() {
+        if (closed) return finalStats;
+        synchronized (lock) {
+            if (closed) return finalStats;
+            return readStats();
+        }
+    }
+
+    private String readStats() {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment ext = a.allocate(EXT_LIMIT_SIZE, 8);
+            MemorySegment acc = a.allocate(ACCOUNTING_SIZE, 8);
+            int ok1 = (int) QueryInformationJobObject.invoke(st, job, JobObjectExtendedLimitInformation, ext, (int) EXT_LIMIT_SIZE, MemorySegment.NULL);
+            int ok2 = (int) QueryInformationJobObject.invoke(st, job, JobObjectBasicAccountingInformation, acc, (int) ACCOUNTING_SIZE, MemorySegment.NULL);
+            if (ok1 == 0 || ok2 == 0) return "";
+            long peakMb = ext.get(JAVA_LONG, EXT_PEAK_JOB_MEMORY) / (1024 * 1024);
+            long cpuMs = (acc.get(JAVA_LONG, 0) + acc.get(JAVA_LONG, 8)) / 10_000;
+            int total = acc.get(JAVA_INT, 36);
+            return "peak memory " + peakMb + " MB, CPU time " + cpuMs / 1000 + " s, processes started " + total;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @Override public void close() {
+        synchronized (lock) {
+            if (closed) return;
+            finalStats = readStats();
+            closed = true;
+            closeQuietly(job); // KILL_ON_JOB_CLOSE: anything left in the job ends here
+            closeQuietly(process);
+            closeQuietly(outRead);
+            closeQuietly(inWrite);
+            inWrite = MemorySegment.NULL;
+        }
+        try {
+            arena.close();
+        } catch (IllegalStateException stillReading) {
+            // a reader is still inside ReadFile; its buffers are freed when the helper exits
+        }
+    }
+}

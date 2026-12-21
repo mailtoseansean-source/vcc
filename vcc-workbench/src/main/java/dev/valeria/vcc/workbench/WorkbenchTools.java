@@ -113,7 +113,8 @@ public final class WorkbenchTools {
         r.register(def("server_install", "Copies a jar filed under builds/ into a test server's plugins/ folder.",
                 "{" + nameProp + ",\"build\":{\"type\":\"string\",\"description\":\"Path under builds/, e.g. myplugin/1.0-20261221-080000/myplugin-1.0.jar\"}}", false, false, "name", "build"), this::serverInstall);
         r.register(def("server_start", "Starts a test server with Java 21 after checking it is local-only and the EULA is accepted. Waits up to 2 minutes for it to finish loading.",
-                "{" + nameProp + ",\"memory_mb\":{\"type\":\"integer\",\"description\":\"Heap in MB, 1024-" + SERVER_MEMORY_MAX + ", default " + SERVER_MEMORY_DEFAULT + "\"}}", false, false, "name"), this::serverStart);
+                "{" + nameProp + ",\"memory_mb\":{\"type\":\"integer\",\"description\":\"Heap in MB, 1024-" + SERVER_MEMORY_MAX + ", default " + SERVER_MEMORY_DEFAULT + "\"},"
+                        + "\"internet\":{\"type\":\"boolean\",\"description\":\"Default false: no network at all and online-mode off. True asks Sean to allow internet for this session only, and turns online-mode on.\"}}", false, false, "name"), this::serverStart);
         r.register(def("server_command", "Types one console command into a running test server and returns the new output.",
                 "{" + nameProp + ",\"command\":{\"type\":\"string\"}}", false, false, "name", "command"), this::serverCommand);
         r.register(def("server_log", "The end of a test server's console output (secrets redacted).",
@@ -169,7 +170,7 @@ public final class WorkbenchTools {
         b.append("Workspace: ").append(ws.root()).append('\n');
         b.append("Emergency stop: ").append(stop.isOn() ? "ON (delete VCC\\STOP to resume)" : "off").append('\n');
         b.append("Java 21: ").append(java21.get().map(Path::toString).orElse("NOT FOUND, builds are refused")).append('\n');
-        b.append("Isolation: rules only, not sandboxed (see the design's isolation limits)\n");
+        b.append("Isolation: ").append(runner.launcherDescription()).append('\n');
         List<Path> projects = ws.projects();
         b.append("Projects: ").append(projects.isEmpty() ? "none yet" : "").append('\n');
         for (Path p : projects) b.append("  ").append(ws.root().relativize(p).toString().replace('\\', '/')).append('\n');
@@ -268,12 +269,17 @@ public final class WorkbenchTools {
         if (!flags.contains("--no-daemon")) cmd.add("--no-daemon");
         Job job;
         try {
-            job = runner.start("gradle", cmd, project, Map.of(
+            String box = "vcc.build." + sandboxPart(project.getParent().getFileName().toString()) + "." + sandboxPart(name);
+            Path[] own = sandboxFolders(box);
+            job = runner.start("gradle", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, project, Map.of(
                     "JAVA_HOME", java.get().toString(),
                     "GRADLE_OPTS", "-Xmx256m",
                     "GRADLE_USER_HOME", gradleHome.toString(),
-                    // Default heap cap for every JVM the build starts (test workers, compilers, game runs). A build script can still raise it.
-                    "JAVA_TOOL_OPTIONS", JVM_CAP), BUILD_LIMIT);
+                    // Default heap cap for every JVM the build starts (test workers, compilers, game runs). A build script can still raise it,
+                    // but the job's hard memory limit still holds. user.home points into the sandbox.
+                    "JAVA_TOOL_OPTIONS", JVM_CAP + " -Duser.home=" + own[0]),
+                    dev.valeria.vcc.workbench.sandbox.Limits.BUILD, box, List.of(project, gradleHome, own[0], own[1]),
+                    List.of(java.get()), true, own[0], own[1]), BUILD_LIMIT);
         } catch (WorkbenchException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
@@ -391,29 +397,49 @@ public final class WorkbenchTools {
                 return refuse("server_start", a, "Test server \"" + e.getKey() + "\" is already running on port 25565. Stop it first.");
             }
         }
+        boolean internet = a.has("internet") && a.get("internet").isJsonPrimitive() && a.get("internet").getAsBoolean();
         Path dir;
         List<String> cmd;
         Optional<Path> java = java21.get();
         if (java.isEmpty()) return refuse("server_start", a, "No Java 21 found, so the server is refused instead of using another Java.");
+        String box;
         try {
             dir = TestServers.dir(ws, name);
             TestServers.requireReady(dir);
+            if (!internet && !TestServers.hasMojangJar(dir)) {
+                return refuse("server_start", a, "This server hasn't downloaded Mojang's server file yet, and an offline server can't. Start it once with internet: true (Sean allows it for that session).");
+            }
             cmd = TestServers.startCommand(java.get(), dir, mem);
+            box = "vcc.server." + sandboxPart(name);
         } catch (WorkbenchException e) {
             return refuse("server_start", a, e.getMessage());
         }
+        if (internet) {
+            boolean ok = ask.ask("Allow internet for this test server?", "Claude wants to start the local test server \"" + name + "\" WITH internet access, for this session only.\n\n"
+                    + "With internet on, the server and its plugins can connect to any website. online-mode is turned on so Mojang checks logins. "
+                    + "It is still only joinable from this PC (127.0.0.1). The next start is offline again unless you allow it again.");
+            JsonObject d = obj("internet", name);
+            d.addProperty("allowed", ok);
+            log.event("approval", d);
+            if (!ok) return refuse("server_start", a, "Sean didn't allow internet for this session. Start it without internet instead.");
+        }
+        TestServers.setOnlineMode(dir, internet);
         Job job;
         try {
-            job = runner.startConsole("server", cmd, dir, Map.of("JAVA_HOME", java.get().toString()), SERVER_LIMIT);
+            Path[] own = sandboxFolders(box);
+            job = runner.startConsole("server", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, dir,
+                    Map.of("JAVA_HOME", java.get().toString(), "JAVA_TOOL_OPTIONS", "-Duser.home=" + own[0]),
+                    dev.valeria.vcc.workbench.sandbox.Limits.server(mem), box, List.of(dir, own[0], own[1]), List.of(java.get()),
+                    internet, own[0], own[1]), SERVER_LIMIT);
         } catch (WorkbenchException e) {
             return refuse("server_start", a, e.getMessage());
         }
         servers.put(name, job);
         boolean done = waitForText(job, "Done (", Duration.ofMinutes(2));
-        String head = done ? "Server \"" + name + "\" is up on 127.0.0.1:25565 (job " + job.id() + ")."
+        String head = done ? "Server \"" + name + "\" is up on 127.0.0.1:25565 (job " + job.id() + "), " + (internet ? "WITH internet, online-mode on" : "offline, online-mode off") + "."
                 : job.state() == Job.State.RUNNING ? "Server \"" + name + "\" is still loading (job " + job.id() + "); check server_log."
                 : "Server \"" + name + "\" stopped while starting: " + job.state() + ".";
-        String text = head + "\nCommand: " + String.join(" ", cmd) + "\n\nLast lines:\n" + job.tail(25);
+        String text = head + "\nEnforced: " + job.enforcement() + "\nCommand: " + String.join(" ", cmd) + "\n\nLast lines:\n" + job.tail(25);
         return job.state() == Job.State.RUNNING ? ToolResult.text(text) : ToolResult.error(text);
     }
 
@@ -448,6 +474,23 @@ public final class WorkbenchTools {
             return ToolResult.text("The server didn't stop within 60 s, so it was killed (the world may not have saved).");
         }
         return ToolResult.text("Stopped \"" + name + "\" cleanly.\n" + job.tail(5));
+    }
+
+    /** A project or server name as part of a sandbox name: lower case letters, digits and '-'. */
+    static String sandboxPart(String name) throws WorkbenchException {
+        String p = name.toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+        if (!p.matches("[a-z0-9][a-z0-9-]{0,30}")) {
+            throw new WorkbenchException("\"" + name + "\" can't be used as a sandbox name: use up to 31 letters, digits, '-' or '_'.");
+        }
+        return p;
+    }
+
+    /** The sandbox's own home and temp folders under VCC\\sandboxes. */
+    private Path[] sandboxFolders(String box) throws WorkbenchException, IOException {
+        Path base = ws.resolve("sandboxes/" + box);
+        Path home = Files.createDirectories(base.resolve("home"));
+        Path tmp = Files.createDirectories(base.resolve("tmp"));
+        return new Path[]{home, tmp};
     }
 
     private static boolean waitForText(Job job, String text, Duration max) throws InterruptedException {
