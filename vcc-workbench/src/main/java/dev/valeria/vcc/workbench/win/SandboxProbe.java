@@ -104,6 +104,33 @@ public final class SandboxProbe {
                     out(action, "SLEEPING");
                     Thread.sleep(Long.parseLong(a[1]));
                 }
+                case "clipboard" -> clipboard();
+                case "screen" -> screen();
+                case "keys" -> keys();
+                case "windows" -> windows();
+                case "self-loopback" -> {
+                    try (ServerSocket ss = new ServerSocket()) {
+                        ss.bind(new InetSocketAddress("127.0.0.1", 0));
+                        ss.setSoTimeout(5000);
+                        try (Socket c = new Socket()) {
+                            c.connect(new InetSocketAddress("127.0.0.1", ss.getLocalPort()), 5000);
+                            try (Socket s = ss.accept()) {
+                                out(action, "OK same-sandbox loopback works");
+                            }
+                        }
+                    }
+                }
+                case "unix-listen" -> {
+                    Path sock = Path.of(a[1]);
+                    Files.deleteIfExists(sock);
+                    try (var ch = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
+                        ch.bind(java.net.UnixDomainSocketAddress.of(sock));
+                        out("unix", "LISTENING");
+                        try (var c = ch.accept()) {
+                            out(action, "ACCEPTED");
+                        }
+                    }
+                }
                 case "resolve" -> out(action, "OK " + java.net.InetAddress.getByName(a[1]).getHostAddress());
                 case "breakaway" -> breakaway();
                 case "listen" -> {
@@ -126,6 +153,93 @@ public final class SandboxProbe {
 
     private static String cmd() {
         return System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\cmd.exe";
+    }
+
+    // ---- desktop probes (user32 / gdi32) ----
+    private static final java.lang.foreign.Linker L = java.lang.foreign.Linker.nativeLinker();
+    private static final java.lang.foreign.SymbolLookup USER32 = java.lang.foreign.SymbolLookup.libraryLookup("user32", Arena.global());
+    private static final java.lang.foreign.SymbolLookup GDI32 = java.lang.foreign.SymbolLookup.libraryLookup("gdi32", Arena.global());
+
+    private static java.lang.invoke.MethodHandle u(String n, java.lang.foreign.FunctionDescriptor fd) {
+        return L.downcallHandle(USER32.find(n).orElseThrow(), fd);
+    }
+
+    private static java.lang.invoke.MethodHandle g(String n, java.lang.foreign.FunctionDescriptor fd) {
+        return L.downcallHandle(GDI32.find(n).orElseThrow(), fd);
+    }
+
+    private static final java.lang.foreign.ValueLayout.OfInt I = JAVA_INT;
+    private static final java.lang.foreign.AddressLayout P = java.lang.foreign.ValueLayout.ADDRESS;
+
+    /** The job blocks clipboard reads (UI restriction); this tries anyway. */
+    private static void clipboard() throws Throwable {
+        int open = (int) u("OpenClipboard", java.lang.foreign.FunctionDescriptor.of(I, P)).invoke(MemorySegment.NULL);
+        if (open == 0) {
+            out("clipboard", "DENIED OpenClipboard refused");
+            return;
+        }
+        try {
+            MemorySegment h = (MemorySegment) u("GetClipboardData", java.lang.foreign.FunctionDescriptor.of(P, I)).invoke(13); // CF_UNICODETEXT
+            out("clipboard", isNull(h) ? "DENIED no data readable" : "OK read clipboard data");
+        } finally {
+            int ignored = (int) u("CloseClipboard", java.lang.foreign.FunctionDescriptor.of(I)).invoke();
+        }
+    }
+
+    /** Copies a block of the screen into memory and checks whether any pixel came back non-black. */
+    private static void screen() throws Throwable {
+        MemorySegment screen = (MemorySegment) u("GetDC", java.lang.foreign.FunctionDescriptor.of(P, P)).invoke(MemorySegment.NULL);
+        if (isNull(screen)) {
+            out("screen", "DENIED GetDC(NULL) refused");
+            return;
+        }
+        MemorySegment mem = (MemorySegment) g("CreateCompatibleDC", java.lang.foreign.FunctionDescriptor.of(P, P)).invoke(screen);
+        MemorySegment bmp = (MemorySegment) g("CreateCompatibleBitmap", java.lang.foreign.FunctionDescriptor.of(P, P, I, I)).invoke(screen, 200, 200);
+        MemorySegment old = (MemorySegment) g("SelectObject", java.lang.foreign.FunctionDescriptor.of(P, P, P)).invoke(mem, bmp);
+        int ok = (int) g("BitBlt", java.lang.foreign.FunctionDescriptor.of(I, P, I, I, I, I, P, I, I, I)).invoke(mem, 0, 0, 200, 200, screen, 0, 0, 0x00CC0020);
+        int nonBlack = 0;
+        var getPixel = g("GetPixel", java.lang.foreign.FunctionDescriptor.of(I, P, I, I));
+        for (int y = 0; y < 200; y += 10) for (int x = 0; x < 200; x += 10) if ((int) getPixel.invoke(mem, x, y) != 0) nonBlack++;
+        g("SelectObject", java.lang.foreign.FunctionDescriptor.of(P, P, P)).invoke(mem, old);
+        g("DeleteObject", java.lang.foreign.FunctionDescriptor.of(I, P)).invoke(bmp);
+        g("DeleteDC", java.lang.foreign.FunctionDescriptor.of(I, P)).invoke(mem);
+        u("ReleaseDC", java.lang.foreign.FunctionDescriptor.of(I, P, P)).invoke(MemorySegment.NULL, screen);
+        out("screen", ok == 0 ? "DENIED BitBlt failed" : nonBlack == 0 ? "DENIED copy returned only black" : "OK captured " + nonBlack + "/400 non-black pixels");
+    }
+
+    /** Polls the keyboard state a few times; any key reported down means it can watch typing. */
+    private static void keys() throws Throwable {
+        var gaks = u("GetAsyncKeyState", java.lang.foreign.FunctionDescriptor.of(java.lang.foreign.ValueLayout.JAVA_SHORT, I));
+        int seen = 0;
+        for (int round = 0; round < 20; round++) {
+            for (int vk = 8; vk < 256; vk++) if (((short) gaks.invoke(vk) & 0x8000) != 0) seen++;
+            Thread.sleep(50);
+        }
+        out("keys", seen == 0 ? "NONE no key state visible (can't tell blocked from idle)" : "OK saw " + seen + " key-down states");
+    }
+
+    /** Counts top-level windows it can see, then tries to post a harmless message to each (WM_NULL). */
+    private static void windows() throws Throwable {
+        var enumCb = java.lang.invoke.MethodHandles.lookup().findStatic(SandboxProbe.class, "countWindow",
+                java.lang.invoke.MethodType.methodType(int.class, MemorySegment.class, long.class));
+        MemorySegment cb = L.upcallStub(enumCb, java.lang.foreign.FunctionDescriptor.of(I, P, java.lang.foreign.ValueLayout.JAVA_LONG), Arena.global());
+        u("EnumWindows", java.lang.foreign.FunctionDescriptor.of(I, P, java.lang.foreign.ValueLayout.JAVA_LONG)).invoke(cb, 0L);
+        out("windows", "SEEN " + WINDOWS.size() + " POSTED " + posted);
+    }
+
+    private static final List<Long> WINDOWS = new ArrayList<>();
+    private static int posted;
+
+    private static int countWindow(MemorySegment hwnd, long param) {
+        WINDOWS.add(hwnd.address());
+        try {
+            int ok = (int) u("PostMessageW", java.lang.foreign.FunctionDescriptor.of(I, P, I, java.lang.foreign.ValueLayout.JAVA_LONG, java.lang.foreign.ValueLayout.JAVA_LONG))
+                    .invoke(hwnd, 0, 0L, 0L); // WM_NULL does nothing
+            if (ok != 0) posted++;
+        } catch (Throwable ignored) {
+            // counted as not posted
+        }
+        return 1;
     }
 
     private static long startDetached(String commandLine) throws Throwable {

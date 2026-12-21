@@ -49,7 +49,7 @@ public final class Main {
         Clock clock = Clock.systemDefaultZone();
         WorkbenchLog log = new WorkbenchLog(logs, clock);
         StopSwitch stop = new StopSwitch(ws.root());
-        dev.valeria.vcc.workbench.sandbox.Launcher launcher = chooseLauncher(unsandboxed);
+        dev.valeria.vcc.workbench.sandbox.Launcher launcher = chooseLauncher(unsandboxed, ws.root());
         JobRunner runner = new JobRunner(logs, stop, log, JobRunner.DEFAULT_MAX_LOG_BYTES, launcher);
         Runtime.getRuntime().addShutdownHook(new Thread(runner::close));
         Optional<Path> javaOverride = java;
@@ -73,7 +73,7 @@ public final class Main {
      * Windows: the AppContainer + Job Object launcher, or a launcher that refuses everything if it can't load.
      * Elsewhere: refuse, unless --allow-unsandboxed (development only).
      */
-    static dev.valeria.vcc.workbench.sandbox.Launcher chooseLauncher(boolean unsandboxed) {
+    static dev.valeria.vcc.workbench.sandbox.Launcher chooseLauncher(boolean unsandboxed, Path workspace) {
         boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
         if (!windows) {
             return unsandboxed ? new dev.valeria.vcc.workbench.sandbox.PlainLauncher()
@@ -85,7 +85,7 @@ public final class Main {
         try {
             Path grants = approvalsFile().getParent().resolve("grants.txt");
             return (dev.valeria.vcc.workbench.sandbox.Launcher) Class.forName("dev.valeria.vcc.workbench.win.WinSandboxLauncher")
-                    .getConstructor(Path.class).newInstance(grants);
+                    .getConstructor(Path.class, Path.class).newInstance(grants, workspace);
         } catch (ReflectiveOperationException | LinkageError e) {
             Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null ? ite.getCause() : e;
             return new dev.valeria.vcc.workbench.sandbox.RefusingLauncher("couldn't load the Windows sandbox: " + cause);

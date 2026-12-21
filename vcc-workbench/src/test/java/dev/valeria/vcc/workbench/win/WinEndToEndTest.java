@@ -35,7 +35,7 @@ public class WinEndToEndTest {
         assumeTrue("Windows only", System.getProperty("os.name").toLowerCase().startsWith("windows"));
         ws = Files.createTempDirectory("vcc-e2e").toRealPath().resolve("VCC");
         new Workspace(Files.createDirectories(ws)).init();
-        launcher = new WinSandboxLauncher(ws.getParent().resolve("grants.txt"));
+        launcher = new WinSandboxLauncher(ws.getParent().resolve("grants.txt"), ws);
         java = Path.of(System.getProperty("java.home"));
     }
 

@@ -34,35 +34,51 @@ public final class WinSandboxLauncher implements Launcher {
     private static final String INTERNET_CLIENT_SID = "S-1-15-3-1";
     /** Custom capability every VCC sandbox has; it is granted only "list names" on the parents of granted folders. */
     static final String PARENT_LIST_CAPABILITY = "vccworkbenchparentlist";
+    private final String parentListCapability;
+    private final Path workspace;
+    private final DriveMap drives = new DriveMap();
     /** Tests only: extra capability SIDs to add (for example to try loopback rules). */
     List<String> extraCapabilities = List.of();
     private String parentListSid;
     private final Grants grants;
     private final String systemRoot;
 
-    public WinSandboxLauncher(Path grantsFile) throws IOException {
+    public WinSandboxLauncher(Path grantsFile, Path workspace) throws IOException {
+        this(grantsFile, workspace, PARENT_LIST_CAPABILITY);
+    }
+
+    /** Tests: a separate parent-list capability, so experiments don't share grants with the real one. */
+    WinSandboxLauncher(Path grantsFile, Path workspace, String parentListCapability) throws IOException {
+        this.parentListCapability = parentListCapability;
+        this.workspace = workspace.toAbsolutePath().normalize();
         String root = System.getenv("SystemRoot");
         this.systemRoot = root == null ? "C:\\Windows" : root;
         this.grants = new Grants(grantsFile, systemRoot);
     }
 
     @Override public String describe() {
-        return "Windows AppContainer + Job Object (enforced by Windows: only granted folders, network only when allowed, hard memory/CPU/process limits, no breakaway, kill on close)";
+        return "Windows AppContainer + Job Object (enforced by Windows: only granted folders, network only when allowed, hard memory/CPU/process limits, no breakaway, kill on close). Drive letters: " + drives.describe();
     }
 
     @Override public String selfTest(Path workspace) throws Exception {
         return new SelfTest(this, workspace).run();
     }
 
-    @Override public Proc launch(LaunchSpec spec) throws WorkbenchException, IOException {
-        spec.check();
-        String cmdline = WinCommandLine.build(spec.command(), systemRoot);
-        Map<String, String> env = SandboxEnv.build(System.getenv(), spec.home(), spec.tmp(), spec.env());
+    @Override public Proc launch(LaunchSpec realSpec) throws WorkbenchException, IOException {
+        realSpec.check();
         // Windows points an AppContainer's temp folder at %LOCALAPPDATA%\\Packages\\<name>\\AC\\Temp. LOCALAPPDATA is inside
         // the sandbox's own home, so make that folder exist (Java and Gradle refuse to start without it).
-        Path acTemp = Path.of(env.get("LOCALAPPDATA"), "Packages", spec.sandboxName(), "AC", "Temp");
-        dev.valeria.vcc.workbench.sandbox.Links.requireNone(spec.home(), acTemp);
+        Path acTemp = realSpec.home().resolve("AppData").resolve("Local").resolve("Packages").resolve(realSpec.sandboxName()).resolve("AC").resolve("Temp");
+        dev.valeria.vcc.workbench.sandbox.Links.requireNone(realSpec.home(), acTemp);
         java.nio.file.Files.createDirectories(acTemp);
+        // Everything the sandbox sees is under a drive letter whose root is the workspace or a JDK.
+        List<Path> roots = new ArrayList<>();
+        roots.add(workspace);
+        for (Path p : realSpec.readWrite()) if (!p.toAbsolutePath().normalize().startsWith(workspace)) throw new WorkbenchException(p + " is outside the workspace; sandboxes only write inside it.");
+        for (Path p : realSpec.readOnly()) if (!p.toAbsolutePath().normalize().startsWith(workspace)) roots.add(p);
+        LaunchSpec spec = drives.mapper(roots).map(realSpec);
+        String cmdline = WinCommandLine.build(spec.command(), systemRoot);
+        Map<String, String> env = SandboxEnv.build(System.getenv(), spec.home(), spec.tmp(), spec.env());
         String block = SandboxEnv.block(env);
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
@@ -93,7 +109,7 @@ public final class WinSandboxLauncher implements Launcher {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);
             MemorySegment groups = a.allocate(ADDRESS), groupCount = a.allocate(JAVA_INT), caps = a.allocate(ADDRESS), capCount = a.allocate(JAVA_INT);
-            check(st, "DeriveCapabilitySidsFromName", (int) DeriveCapabilitySidsFromName.invoke(st, wstr(a, PARENT_LIST_CAPABILITY), groups, groupCount, caps, capCount));
+            check(st, "DeriveCapabilitySidsFromName", (int) DeriveCapabilitySidsFromName.invoke(st, wstr(a, parentListCapability), groups, groupCount, caps, capCount));
             MemorySegment capArr = caps.get(ADDRESS, 0).reinterpret(8L * Math.max(1, capCount.get(JAVA_INT, 0)));
             MemorySegment grpArr = groups.get(ADDRESS, 0).reinterpret(8L * Math.max(1, groupCount.get(JAVA_INT, 0)));
             try {
