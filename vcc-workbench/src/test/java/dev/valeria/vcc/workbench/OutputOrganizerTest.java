@@ -60,4 +60,34 @@ public class OutputOrganizerTest {
         assertEquals(root.resolve("builds/x/unversioned-20261220-143005"),
                 OutputOrganizer.collect(root, p, "x", WHEN, ZONE).builds());
     }
+
+    @Test public void skipsLinksInTheProjectsBuildFolder() throws Exception {
+        org.junit.Assume.assumeFalse(System.getProperty("os.name").startsWith("Windows"));
+        Path root = tmp.getRoot().toPath();
+        Path p = project(root);
+        Path secret = root.resolve("personal.txt");
+        Files.writeString(secret, "private");
+        Files.createSymbolicLink(p.resolve("build/libs/steal.jar"), secret);
+        Path outside = root.resolve("outside-dir");
+        Files.createDirectories(outside);
+        Files.writeString(outside.resolve("TEST-secret.xml"), "private");
+        Files.createSymbolicLink(p.resolve("build/test-results"), outside);
+        OutputOrganizer.Result r = OutputOrganizer.collect(root, p, "vcc", WHEN, ZONE);
+        assertFalse(Files.exists(r.builds().resolve("steal.jar")));
+        assertTrue(Files.exists(r.builds().resolve("root.jar")));
+        assertFalse(Files.exists(r.testResults().resolve("root/test-results/TEST-secret.xml")));
+        assertTrue(r.skipped() >= 1);
+    }
+
+    @Test public void skipsReportFilesOverTheSizeCap() throws Exception {
+        Path root = tmp.getRoot().toPath();
+        Path p = project(root);
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(p.resolve("sub/build/test-results/test/huge.xml").toFile(), "rw")) {
+            f.setLength(OutputOrganizer.MAX_REPORT_FILE + 1);
+        }
+        OutputOrganizer.Result r = OutputOrganizer.collect(root, p, "vcc", WHEN, ZONE);
+        assertFalse(Files.exists(r.testResults().resolve("sub/test-results/test/huge.xml")));
+        assertTrue(Files.exists(r.testResults().resolve("sub/test-results/test/TEST-x.xml")));
+        assertEquals(1, r.skipped());
+    }
 }

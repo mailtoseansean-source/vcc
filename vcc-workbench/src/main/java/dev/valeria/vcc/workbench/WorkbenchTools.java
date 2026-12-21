@@ -741,7 +741,8 @@ public final class WorkbenchTools {
             try {
                 OutputOrganizer.Result r = OutputOrganizer.collect(ws.root(), build.project(), build.name(), clock.instant(), clock.getZone(), job.started());
                 String s = (r.jars() > 0 ? "Jars (" + r.jars() + "): " + r.builds() + "\n" : "No jars built.\n")
-                        + (r.reportFolders() > 0 ? "Test results: " + r.testResults() + "\n" : "");
+                        + (r.reportFolders() > 0 ? "Test results: " + r.testResults() + "\n" : "")
+                        + (r.skipped() > 0 ? r.skipped() + " output file(s) not copied: links, too large, or over the copy limit.\n" : "");
                 log.event("outputs", obj("summary", s));
                 return s;
             } catch (IOException e) {
