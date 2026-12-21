@@ -187,9 +187,29 @@ public class WorkbenchToolsTest {
         int before = asked.size();
         String out = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}");
         assertFalse(out, out.contains("--offline"));
-        assertTrue(asked.get(before).startsWith("Allow internet for this build?"));
+        assertEquals(before + 1, asked.size()); // a new request: one window that names the internet access
+        assertTrue(asked.get(before), asked.get(before).contains("Internet: YES"));
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}");
+        assertEquals(before + 2, asked.size()); // same request again: internet still needs its own Allow every time
+        assertTrue(asked.get(before + 1).startsWith("Allow internet for this build?"));
         answer = false;
         assertTrue(call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}").startsWith("ERROR"));
+    }
+
+    @Test public void approvalsAreBoundToTheExactRequest() throws Exception {
+        fakeProject("hello");
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        int before = asked.size();
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertEquals("same request: no new window", before, asked.size());
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"jar\"]}");
+        assertEquals("other tasks: asks again", before + 1, asked.size());
+        assertTrue(asked.get(before), asked.get(before).contains("@tasks"));
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"jar\"],\"flags\":[\"--info\"]}");
+        assertEquals("other flags: asks again", before + 2, asked.size());
+        call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"jar\"],\"internet\":true}");
+        assertEquals("internet: one window that names it", before + 3, asked.size());
+        assertTrue(asked.get(before + 2), asked.get(before + 2).contains("Internet: YES"));
     }
 
     @Test public void sandboxNamesDontCollide() throws Exception {

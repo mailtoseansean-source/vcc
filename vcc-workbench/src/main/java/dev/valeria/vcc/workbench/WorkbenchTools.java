@@ -261,29 +261,38 @@ public final class WorkbenchTools {
         Path gradleHome = ws.root().resolve(".gradle-home").resolve(box);
         Files.createDirectories(gradleHome);
         Map<String, String> files = fingerprint(project, gradleHome);
+        // The approval is bound to the exact scripts AND the exact request: tasks, flags, network, sandbox and what
+        // it may write, and this helper's version. Changing any of them asks again.
+        files.putAll(request(tasks, flags, internet, box, rel, ws.root().relativize(gradleHome).toString().replace('\\', '/')));
         String hash = BuildFingerprint.hash(files);
         String key = "build:" + rel;
+        boolean internetAllowed = false;
         if (!approvals.isApproved(key, hash)) {
             Map<String, String> before = approvals.files(key);
             String what = before.isEmpty()
                     ? "First build of this project. Build scripts that will run:\n  " + String.join("\n  ", files.keySet())
                     : "Changed since you last allowed it: " + String.join(", ", new TreeSet<>(BuildFingerprint.changed(before, files)));
             Set<String> show = before.isEmpty() ? files.keySet() : BuildFingerprint.changed(before, files);
-            String body = "Claude wants to run Gradle in " + rel + ".\nTasks: " + String.join(" ", tasks) + "\n\n" + what
-                    + "\n\nBuild scripts can run any code as your user. Allow only if you expect this change."
-                    + preview(project, gradleHome, show);
+            String body = "Claude wants to run Gradle in " + rel + ".\nTasks: " + String.join(" ", tasks) + (flags.isEmpty() ? "" : "\nFlags: " + String.join(" ", flags))
+                    + "\nSandbox: " + box + ". It may write only " + rel + " and its own Gradle home and temp folders."
+                    + "\nInternet: " + (internet ? "YES, for this build only" : "no (offline build)") + "\n\n" + what
+                    + "\n\nThe build runs inside a Windows sandbox, but build scripts are still code you are choosing to run. Allow only if you expect this."
+                    + preview(project, gradleHome, withoutRequest(show));
             boolean ok = ask.ask("Allow this build?", body);
             JsonObject d = obj("key", key);
             d.addProperty("fingerprint", hash.substring(0, 16)); // short enough to stay readable in the log
             d.addProperty("allowed", ok);
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean denied the build scripts of " + rel + " (or didn't answer in 2 minutes).");
-            if (!hash.equals(BuildFingerprint.hash(fingerprint(project, gradleHome)))) {
+            Map<String, String> again = fingerprint(project, gradleHome);
+            again.putAll(request(tasks, flags, internet, box, rel, ws.root().relativize(gradleHome).toString().replace('\\', '/')));
+            if (!hash.equals(BuildFingerprint.hash(again))) {
                 return refuse("gradle_run", a, "The build scripts of " + rel + " changed while the Allow window was open, so the build is refused. Run it again to see the new version.");
             }
             approvals.approve(key, hash, files);
+            internetAllowed = internet; // the window above named the internet access
         }
-        if (internet) {
+        if (internet && !internetAllowed) {
             boolean ok = ask.ask("Allow internet for this build?", "Claude wants to run Gradle in " + rel + " WITH internet access, for this one build.\n\n"
                     + "Gradle needs it the first time (to download Gradle itself) and whenever dependencies change. "
                     + "With internet on, the build scripts can send anything in this project folder to any website. "
@@ -568,6 +577,25 @@ public final class WorkbenchTools {
             return ToolResult.text("The server didn't stop within 60 s, so it was killed (the world may not have saved).");
         }
         return ToolResult.text("Stopped \"" + name + "\" cleanly.\n" + job.tail(5));
+    }
+
+    private static Set<String> withoutRequest(Set<String> names) {
+        Set<String> out = new TreeSet<>();
+        for (String n : names) if (!n.startsWith("@")) out.add(n);
+        return out;
+    }
+
+    /** The parts of a build request an approval is bound to, as pseudo-files so changes show up by name. */
+    static Map<String, String> request(List<String> tasks, List<String> flags, boolean internet, String box, String writes, String gradleHome) {
+        Map<String, String> m = new java.util.TreeMap<>();
+        m.put("@tasks", String.join(" ", tasks));
+        m.put("@flags", String.join(" ", flags));
+        m.put("@internet", String.valueOf(internet));
+        m.put("@sandbox", box);
+        m.put("@writes", writes + ", " + gradleHome);
+        String v = WorkbenchTools.class.getPackage().getImplementationVersion();
+        m.put("@helper", v == null ? "dev" : v);
+        return m;
     }
 
     /** A project or server name as part of a sandbox name: lower case letters, digits and '-'. */
