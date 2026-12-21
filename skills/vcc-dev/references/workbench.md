@@ -1,0 +1,60 @@
+# VCC workbench (local build and test-server helper)
+
+Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. Status lines carry the date checked.
+
+## Status
+
+| Version | Where | State (checked) |
+|---|---|---|
+| 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
+| 0.3.0 (stage 3 sandbox) | branch `dev/workbench-stage3` | 45/45 Windows CI tests pass; NOT on Sean's PC yet; second independent review running (2026-12-21) |
+
+Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
+tested protections, not proof of complete security.
+
+## Tools (0.3.0)
+
+`workbench_status`, `workspace_init`, `java_info`, `gradle_pin`, `gradle_run`, `job_status`, `job_cancel`,
+`emergency_stop`, `sandbox_selftest`, `paper_download`, `server_create`, `server_accept_eula`, `server_install`,
+`server_start`, `server_command`, `server_log`, `server_stop`.
+
+## Workflows
+
+**New plugin project**
+1. Write it under `VCC\plugins\<name>` with its own `settings.gradle`, Gradle wrapper, `options.release = 21`.
+2. `gradle_pin {project}`: Sean allows it; records gradle.org's SHA-256 for Gradle and every dependency's SHA-256
+   (`gradle/verification-metadata.xml`). Trust-on-first-use: say so.
+3. `gradle_run {project, tasks:["build"]}`: offline by default. `internet: true` only when dependencies change
+   (Sean allows each time). Changed scripts, tasks, flags or network ask Sean again.
+4. Jar lands in `VCC\builds\<project>\<version>-<stamp>\`.
+
+**Test server**
+1. `paper_download` (ask Sean in chat first: file, source, size), `server_create`, `server_accept_eula` (ask first).
+2. First start `server_start {name, internet:true}` (downloads Mojang's server file; Sean allows; online-mode on).
+   Later starts offline (online-mode off).
+3. `server_install` a jar from `builds/`, `server_start`, `server_command`, `server_log`, `server_stop`.
+4. Sean joins at `localhost:25565` (relay; Paper itself listens on 127.0.0.1:25566 inside the sandbox).
+
+## What is enforced (0.3.0)
+
+Windows enforces: AppContainer per project/server (only its folders; no HKCU; network only when allowed), Job Object
+(memory, CPU, process count, no breakaway, kill on stop/close/helper crash), private desktop (no screen capture,
+clipboard or other windows), clean environment. The helper checks: Allow windows, approval binding, disk limits
+(every 20 s), log caps, server.properties, link-safe file access. Details: `docs/superpowers/specs/2026-12-21-workbench-security-audit.md`.
+
+## One-time setup on Sean's PC (0.3.0)
+
+- Helper runs on Java 25 (Adoptium 25 is installed); builds and servers stay on Java 21.
+- C:\ and C:\Users need one list-only entry each for the sandbox capability, from an admin terminal:
+  `java -jar vcc-workbench-0.3.0.jar --root C:\Users\mailt\VCC --parent-list plan|grant|revoke`.
+  Always show Sean `plan` output and the revoke command before asking. Never run it for him.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `SETUP NEEDED` in workbench_status | Parent-list entry missing on C:\ or C:\Users: see setup above |
+| "isn't pinned yet" | Run `gradle_pin` once |
+| Gradle "Access is denied" creating services | A parent folder isn't listable: check workbench_status |
+| Server start refused "Mojang's server file" | First start needs `internet: true` |
+| Client can't join | Check `server_start` output for the relay line; port 25565 must be free on the PC |

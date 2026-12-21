@@ -46,3 +46,15 @@ entries that say the same thing into one rule and drop ones a later fix made obs
   new version number and file name; then the config line changes and Claude restarts.
 - 2026-12-21. Sean prefers replacing the whole Claude config over editing one line. Rule: keep the last validated full
   config in the workspace outputs, change it, validate it with a JSON parser, send it as a file (long lines break in chat).
+
+## 2026-12-21: stage 3 sandbox
+
+- AppContainers block localhost INTO the sandbox, even with CheckNetIsolation LoopbackExempt. Localhost inside one
+  sandbox works, and an AF_UNIX socket file in the sandbox's folder works from outside: that is the relay.
+- Java's toRealPath lists every parent folder, so AppContainer Java needs list access on each parent. Drive letters
+  (subst/DefineDosDevice) avoid that but break java.io.File.createTempFile inside the sandbox (error 144), which
+  Gradle and JNA need. Use real paths plus one list-only entry per parent.
+- icacls and SetNamedSecurityInfo re-walk every file under the folder: on C:\ that never finishes. Change one folder
+  with SetKernelObjectSecurity on a handle, keep the DACL's P/AI flags (SetSecurityDescriptorControl), read back.
+- Screen capture still worked from an AppContainer on Sean's desktop; a private desktop blocks it.
+- The GitHub windows runner is admin: it hides admin-only steps. Test the non-admin path separately.
