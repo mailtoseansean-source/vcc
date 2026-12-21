@@ -242,7 +242,7 @@ public class WinSandboxTest {
 
     // ---- information: which parent folders a sandbox can see (Java's toRealPath needs to list each one) ----
 
-    @Test public void reportWhichParentFoldersAreListable() throws Exception {
+    @Test public void reportWhichParentFoldersAreListable() throws Throwable {
         String sys = System.getenv().getOrDefault("SystemDrive", "C:") + "\\";
         List<String> paths = new ArrayList<>(List.of(sys, sys + "Users", System.getProperty("user.home"), System.getProperty("user.home") + "\\AppData\\Local",
                 System.getProperty("user.home") + "\\AppData\\Local\\Packages", sys + "Program Files", projA.getParent().toString()));
