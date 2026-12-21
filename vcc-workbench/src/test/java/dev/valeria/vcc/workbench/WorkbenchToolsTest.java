@@ -61,6 +61,7 @@ public class WorkbenchToolsTest {
                 return Files.writeString(dir.resolve(b.fileName()), "jar");
             }
         });
+        tools.gradleShaSource(url -> "c".repeat(64));
         tools.register(registry);
     }
 
@@ -76,6 +77,9 @@ public class WorkbenchToolsTest {
         Files.setPosixFilePermissions(w, PosixFilePermissions.fromString("rwxr-xr-x"));
         Files.writeString(p.resolve("build.gradle"), "plugins { id 'java' }\n");
         Files.writeString(p.resolve("settings.gradle"), "rootProject.name = '" + name + "'\n");
+        Files.createDirectories(p.resolve("gradle/wrapper"));
+        Files.writeString(p.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\ndistributionSha256Sum=" + "b".repeat(64) + "\n");
+        Files.writeString(p.resolve("gradle/verification-metadata.xml"), "<verification-metadata/>\n");
         return p;
     }
 
@@ -93,7 +97,7 @@ public class WorkbenchToolsTest {
         Set<String> names = new java.util.HashSet<>();
         list.forEach(e -> names.add(e.getAsJsonObject().get("name").getAsString()));
         assertEquals(Set.of("workbench_status", "workspace_init", "java_info", "gradle_run", "job_status",
-                "job_cancel", "emergency_stop", "sandbox_selftest", "paper_download", "server_create", "server_accept_eula", "server_install",
+                "job_cancel", "emergency_stop", "sandbox_selftest", "gradle_pin", "paper_download", "server_create", "server_accept_eula", "server_install",
                 "server_start", "server_command", "server_log", "server_stop"), names);
     }
 
@@ -210,6 +214,19 @@ public class WorkbenchToolsTest {
         call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"jar\"],\"internet\":true}");
         assertEquals("internet: one window that names it", before + 3, asked.size());
         assertTrue(asked.get(before + 2), asked.get(before + 2).contains("Internet: YES"));
+    }
+
+    @Test public void unpinnedProjectsAreRefusedUntilPinned() throws Exception {
+        Path p = fakeProject("hello");
+        Files.delete(p.resolve("gradle/verification-metadata.xml"));
+        Files.writeString(p.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\n");
+        String refused = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertTrue(refused, refused.startsWith("ERROR") && refused.contains("gradle_pin"));
+        String pinned = call("gradle_pin", "{\"project\":\"hello\"}");
+        assertTrue(pinned, pinned.contains("--write-verification-metadata sha256"));
+        assertFalse(pinned, pinned.contains("--offline"));
+        assertTrue(Files.readString(p.resolve("gradle/wrapper/gradle-wrapper.properties")).contains("distributionSha256Sum=" + "c".repeat(64)));
+        assertTrue(asked.get(asked.size() - 1), asked.get(asked.size() - 1).contains("PINNING"));
     }
 
     @Test public void sandboxNamesDontCollide() throws Exception {

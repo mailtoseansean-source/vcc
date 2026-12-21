@@ -110,6 +110,8 @@ public final class WorkbenchTools {
                 "{\"project\":{\"type\":\"string\",\"description\":\"Project folder name\"},\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Gradle tasks, e.g. [\\\"build\\\"]\"},\"flags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional: --stacktrace, --info, --offline, --console=plain, --no-daemon, --refresh-dependencies\"},"
                         + "\"internet\":{\"type\":\"boolean\",\"description\":\"Default false: the build runs offline (--offline, no network). True asks Sean to allow internet for this one build: needed the first time and when dependencies change.\"}}",
                 false, false, "project", "tasks"), this::gradleRun);
+        r.register(def("gradle_pin", "Pins a project's build inputs once: writes gradle.org's SHA-256 for the Gradle download into gradle-wrapper.properties and runs one build WITH internet that records every dependency's SHA-256 in gradle/verification-metadata.xml. Needs Sean's Allow. Builds refuse to run until a project is pinned.",
+                "{\"project\":{\"type\":\"string\"}}", false, false, "project"), this::gradlePin);
         r.register(def("job_status", "Waits up to 45 s for a job and reports its state, the end of its output and where its outputs went.",
                 "{\"id\":{\"type\":\"string\"}}", true, false, "id"), this::jobStatus);
         r.register(def("job_cancel", "Stops one running job and everything it started.", "{\"id\":{\"type\":\"string\"}}", false, true, "id"), this::jobCancel);
@@ -223,7 +225,33 @@ public final class WorkbenchTools {
         return ToolResult.text(b.toString());
     }
 
+    /** Where gradle.org checksums come from: the network in real use, a fake in tests. */
+    public interface ShaSource {
+        String sha(java.net.URI url) throws Exception;
+    }
+
+    private ShaSource gradleSha = url -> GradlePins.fetchSha(java.net.http.HttpClient.newBuilder()
+            .followRedirects(java.net.http.HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(20)).build(), url);
+
+    public void gradleShaSource(ShaSource s) {
+        this.gradleSha = s;
+    }
+
+    private ToolResult gradlePin(JsonObject a) throws Exception {
+        JsonObject b = new JsonObject();
+        b.addProperty("project", str(a, "project"));
+        JsonArray t = new JsonArray();
+        t.add("build");
+        b.add("tasks", t);
+        b.addProperty("internet", true);
+        return gradleRun(b, true);
+    }
+
     private ToolResult gradleRun(JsonObject a) throws Exception {
+        return gradleRun(a, false);
+    }
+
+    private ToolResult gradleRun(JsonObject a, boolean pin) throws Exception {
         if (stop.isOn()) return refuse("gradle_run", a, StopSwitch.MESSAGE);
         String name = str(a, "project");
         List<String> tasks = strings(a, "tasks");
@@ -246,6 +274,21 @@ public final class WorkbenchTools {
         if (!BuildFingerprint.hasSettingsFile(project)) {
             return refuse("gradle_run", a, "The project has no settings.gradle of its own, so Gradle would look for one in the folders above it. Add a settings.gradle to the project first.");
         }
+        String pinnedSha = null;
+        try {
+            if (!pin) {
+                List<String> missing = GradlePins.missing(ws.root(), project);
+                if (!missing.isEmpty()) {
+                    return refuse("gradle_run", a, "This project's build inputs aren't pinned yet: " + String.join("; ", missing)
+                            + ". Run gradle_pin once (it needs Sean's Allow and internet) to record gradle.org's checksum for Gradle and a SHA-256 for every dependency.");
+                }
+            } else {
+                String url = GradlePins.load(ws.root(), project.resolve(GradlePins.PROPS)).getProperty("distributionUrl");
+                pinnedSha = gradleSha.sha(GradlePins.checksumUrl(url));
+            }
+        } catch (WorkbenchException e) {
+            return refuse("gradle_run", a, e.getMessage());
+        }
         Optional<Path> java = java21.get();
         if (java.isEmpty()) {
             return refuse("gradle_run", a, "No Java 21 found (looked in " + JavaLocator.DEFAULT_SEARCH
@@ -266,6 +309,9 @@ public final class WorkbenchTools {
         // The approval is bound to the exact scripts AND the exact request: tasks, flags, network, sandbox and what
         // it may write, and this helper's version. Changing any of them asks again.
         files.putAll(request(tasks, flags, internet, box, rel, ws.root().relativize(gradleHome).toString().replace('\\', '/')));
+        if (pin) {
+            files.put("@pin", "gradle " + pinnedSha + " + write verification metadata");
+        }
         String hash = BuildFingerprint.hash(files);
         String key = "build:" + rel;
         boolean internetAllowed = false;
@@ -277,7 +323,9 @@ public final class WorkbenchTools {
             Set<String> show = before.isEmpty() ? files.keySet() : BuildFingerprint.changed(before, files);
             String body = "Claude wants to run Gradle in " + rel + ".\nTasks: " + String.join(" ", tasks) + (flags.isEmpty() ? "" : "\nFlags: " + String.join(" ", flags))
                     + "\nSandbox: " + box + ". It may write only " + rel + " and its own Gradle home and temp folders."
-                    + "\nInternet: " + (internet ? "YES, for this build only" : "no (offline build)") + "\n\n" + what
+                    + "\nInternet: " + (internet ? "YES, for this build only" : "no (offline build)") + "\n\n"
+                    + (pin ? "PINNING: this run records the checksums every later build is checked against:\n  Gradle download SHA-256 (from gradle.org): " + pinnedSha
+                            + "\n  every dependency's SHA-256, written to " + GradlePins.METADATA + " (trusted as downloaded now).\n\n" : "") + what
                     + "\n\nThe build runs inside a Windows sandbox, but build scripts are still code you are choosing to run. Allow only if you expect this."
                     + preview(project, gradleHome, withoutRequest(show));
             boolean ok = ask.ask("Allow this build?", body);
@@ -288,6 +336,7 @@ public final class WorkbenchTools {
             if (!ok) return refuse("gradle_run", a, "Sean denied the build scripts of " + rel + " (or didn't answer in 2 minutes).");
             Map<String, String> again = fingerprint(project, gradleHome);
             again.putAll(request(tasks, flags, internet, box, rel, ws.root().relativize(gradleHome).toString().replace('\\', '/')));
+            if (pin) again.put("@pin", files.get("@pin"));
             if (!hash.equals(BuildFingerprint.hash(again))) {
                 return refuse("gradle_run", a, "The build scripts of " + rel + " changed while the Allow window was open, so the build is refused. Run it again to see the new version.");
             }
@@ -304,10 +353,21 @@ public final class WorkbenchTools {
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean didn't allow internet for this build. Run it offline instead.");
         }
+        if (pin) {
+            try {
+                GradlePins.pinWrapper(ws.root(), project, pinnedSha);
+            } catch (WorkbenchException e) {
+                return refuse("gradle_pin", a, e.getMessage());
+            }
+        }
         List<String> cmd = new ArrayList<>();
         cmd.add(project.resolve(Workspace.wrapperName()).toString());
         cmd.addAll(tasks);
         cmd.addAll(flags);
+        if (pin) {
+            cmd.add("--write-verification-metadata");
+            cmd.add("sha256");
+        }
         if (!internet && !flags.contains("--offline")) cmd.add("--offline");
         cmd.add(GRADLE_HEAP);
         if (!flags.contains("--console=plain")) cmd.add("--console=plain");
