@@ -138,7 +138,8 @@ public final class WinSandboxLauncher implements Launcher {
             MemorySegment st = a.allocate(CAPTURE);
             MemorySegment psd = a.allocate(ADDRESS);
             check(st, "ConvertStringSecurityDescriptorToSecurityDescriptorW", (int) ConvertStringSecurityDescriptorToSecurityDescriptorW.invoke(st,
-                    wstr(a, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)(A;;GA;;;AC)S:(ML;;NW;;;LW)"), 1, psd, MemorySegment.NULL));
+                    // Only VCC sandboxes (they all carry the VCC capability) may use this desktop, not every AppContainer app on the PC.
+                    wstr(a, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)(A;;GA;;;" + parentListSid() + ")S:(ML;;NW;;;LW)"), 1, psd, MemorySegment.NULL));
             MemorySegment sd = psd.get(ADDRESS, 0);
             try {
                 MemorySegment sa = a.allocate(SECURITY_ATTRIBUTES_SIZE, 8);

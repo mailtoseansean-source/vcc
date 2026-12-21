@@ -421,8 +421,9 @@ public final class WorkbenchTools {
         String reason = a.has("reason") ? str(a, "reason") : "Claude pressed the emergency stop";
         stop.turnOn(reason);
         runner.killAll(Job.State.STOPPED, reason);
+        for (String name : List.copyOf(relays.keySet())) stopRelay(name); // the helper's own listener on localhost too
         log.event("emergency_stop", obj("reason", reason));
-        return ToolResult.text("Emergency stop is on: every job's process tree was killed and new jobs are refused. Sean deletes VCC\\STOP to resume. (Until stage 3, a process that detached from a tree can survive.)");
+        return ToolResult.text("Emergency stop is on: every job was killed (each one's whole Windows job, including processes that detached) and the join relay was closed. New jobs are refused until Sean deletes VCC\\STOP.");
     }
 
     // ---- test servers ----
@@ -614,7 +615,21 @@ public final class WorkbenchTools {
             }
             dev.valeria.vcc.workbench.sandbox.Relay.Outside out = new dev.valeria.vcc.workbench.sandbox.Relay.Outside(
                     dev.valeria.vcc.workbench.sandbox.Relay.CLIENT_PORT, sock);
-            relays.put(name, new Object[]{out, relay});
+            Object[] entry = {out, relay};
+            relays.put(name, entry);
+            // The listener on localhost:25565 lives exactly as long as the server: when the server job ends for any
+            // reason (stop, crash, time or disk limit, emergency stop), the relay closes too.
+            Job server = servers.get(name);
+            Thread watch = new Thread(() -> {
+                try {
+                    while (server != null && server.state() == Job.State.RUNNING && relay.state() == Job.State.RUNNING) Thread.sleep(1000);
+                } catch (InterruptedException ignored) {
+                    // fall through and close
+                }
+                if (relays.get(name) == entry) stopRelay(name);
+            }, "vcc-relay-watch-" + name);
+            watch.setDaemon(true);
+            watch.start();
             return "Join from Minecraft at localhost:" + dev.valeria.vcc.workbench.sandbox.Relay.CLIENT_PORT + " (Multiplayer > Direct Connection).";
         } catch (Exception e) {
             stopRelay(name);
