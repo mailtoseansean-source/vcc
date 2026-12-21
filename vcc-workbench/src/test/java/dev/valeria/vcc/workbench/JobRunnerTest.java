@@ -163,7 +163,7 @@ public class JobRunnerTest {
         java.io.File f = locked.toFile();
         assertTrue(f.setReadable(false, false) && f.setExecutable(false, false));
         try {
-            assertEquals(Long.MAX_VALUE, JobRunner.sizeUpTo(List.of(dir), 1000));
+            assertEquals(Long.MAX_VALUE, JobRunner.sizeUpTo(List.of(dir), 1L << 40)); // a high limit, so only the unreadable folder can stop the count
         } finally {
             f.setReadable(true, false);
             f.setExecutable(true, false);

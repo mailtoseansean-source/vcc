@@ -203,6 +203,19 @@ public final class WinSandboxLauncher implements Launcher {
         }
     }
 
+    /** The named sandbox's SID as text (S-1-15-2-...). */
+    static String boxSidString(String name) throws Throwable {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment sid = containerSid(a, name);
+            try {
+                return sidString(a, st, sid);
+            } finally {
+                FreeSid.invoke(sid);
+            }
+        }
+    }
+
     /** Where the named sandbox's own storage folder is (its profile is created if missing). */
     static Path storageFolder(String name) throws Throwable {
         try (Arena a = Arena.ofConfined()) {

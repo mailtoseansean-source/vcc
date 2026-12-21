@@ -452,8 +452,23 @@ public class WinSandboxTest {
         String report = l2.revokeAllGrants();
         System.out.println("REVOKE ALL\n" + report);
         assertFalse(report, report.contains("FAILED"));
-        for (Path f : watched) assertEquals(f.toString(), before.get(f).toUpperCase(), ParentAcl.read(f).toUpperCase());
+        // Parent folders (changed by the helper directly) come back byte for byte. Granted folders (changed with
+        // icacls) lose every sandbox entry, but icacls may leave explicit copies of the SYSTEM/Administrators/owner
+        // entries and the AI flag, so for those only "no sandbox entry left" is checked.
+        String boxSid = sidOf("vcc.probe.r");
+        for (Path f : watched) {
+            String now = ParentAcl.read(f).toUpperCase();
+            assertFalse(f + " still lists the sandbox: " + now, now.contains(boxSid.toUpperCase()));
+            assertFalse(f + " still lists the capability: " + now, now.contains(l2.parentListSid().toUpperCase()));
+            if (!f.equals(proj) && !f.equals(h)) assertEquals(f.toString(), before.get(f).toUpperCase(), now);
+        }
         l2.release("vcc.probe.r");
+    }
+
+    private static String sidOf(String box) throws Throwable {
+        java.lang.reflect.Method m = WinSandboxLauncher.class.getDeclaredMethod("boxSidString", String.class);
+        m.setAccessible(true);
+        return (String) m.invoke(null, box);
     }
 
     @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {
