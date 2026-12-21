@@ -118,12 +118,19 @@ public class WinEndToEndTest {
                 }
                 if (p.waitFor(Duration.ofMillis(500))) break;
             }
-            in.write(command + "\n");
-            in.flush();
-            Thread.sleep(3000);
-            in.write("stop\n");
-            in.flush();
-            boolean ended = p.waitFor(Duration.ofSeconds(90));
+            boolean ended;
+            try {
+                in.write(command + "\n");
+                in.flush();
+                Thread.sleep(3000);
+                in.write("stop\n");
+                in.flush();
+                ended = p.waitFor(Duration.ofSeconds(90));
+            } catch (java.io.IOException e) {
+                reader.join(10000);
+                System.out.println("PAPER ENDED EARLY (network " + network + ", " + p.stats() + "): " + e + "\n" + all);
+                throw e;
+            }
             if (!ended) p.kill();
             reader.join(10000);
             System.out.println("PAPER IN SANDBOX (network " + network + ", " + p.stats() + "):\n" + all);

@@ -49,6 +49,9 @@ public final class WinSandboxLauncher implements Launcher {
         spec.check();
         String cmdline = WinCommandLine.build(spec.command(), systemRoot);
         Map<String, String> env = SandboxEnv.build(System.getenv(), spec.home(), spec.tmp(), spec.env());
+        // Windows points an AppContainer's temp folder at %LOCALAPPDATA%\\Packages\\<name>\\AC\\Temp. LOCALAPPDATA is inside
+        // the sandbox's own home, so make that folder exist (Java and Gradle refuse to start without it).
+        java.nio.file.Files.createDirectories(Path.of(env.get("LOCALAPPDATA"), "Packages", spec.sandboxName(), "AC", "Temp"));
         String block = SandboxEnv.block(env);
         try (Arena a = Arena.ofConfined()) {
             MemorySegment st = a.allocate(CAPTURE);

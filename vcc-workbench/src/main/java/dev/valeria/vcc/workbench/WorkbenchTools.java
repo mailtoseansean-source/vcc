@@ -277,7 +277,7 @@ public final class WorkbenchTools {
                     "GRADLE_USER_HOME", gradleHome.toString(),
                     // Default heap cap for every JVM the build starts (test workers, compilers, game runs). A build script can still raise it,
                     // but the job's hard memory limit still holds. user.home points into the sandbox.
-                    "JAVA_TOOL_OPTIONS", JVM_CAP + " -Duser.home=" + own[0]),
+                    "JAVA_TOOL_OPTIONS", JVM_CAP + " -Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
                     dev.valeria.vcc.workbench.sandbox.Limits.BUILD, box, List.of(project, gradleHome, own[0], own[1]),
                     List.of(java.get()), true, own[0], own[1]), BUILD_LIMIT);
         } catch (WorkbenchException e) {
@@ -428,7 +428,7 @@ public final class WorkbenchTools {
         try {
             Path[] own = sandboxFolders(box);
             job = runner.startConsole("server", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(cmd, dir,
-                    Map.of("JAVA_HOME", java.get().toString(), "JAVA_TOOL_OPTIONS", "-Duser.home=" + own[0]),
+                    Map.of("JAVA_HOME", java.get().toString(), "JAVA_TOOL_OPTIONS", "-Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
                     dev.valeria.vcc.workbench.sandbox.Limits.server(mem), box, List.of(dir, own[0], own[1]), List.of(java.get()),
                     internet, own[0], own[1]), SERVER_LIMIT);
         } catch (WorkbenchException e) {
