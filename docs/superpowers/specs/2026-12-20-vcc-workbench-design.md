@@ -179,3 +179,15 @@ The skill and every status report say "not sandboxed" until stage 3 is verified 
 2. Test servers and downloads: `download_file` with hashes, `server_*`, EULA, `server_check`, `git_run`,
    `copy_into_server`, `request_command` with the security blocklist, dependency approval.
 3. OS containment: Low integrity runs and Job Objects, tested on the PC, each asked first.
+
+## Stage 2 (0.2.2): local Paper test servers
+
+Tools: paper_download, server_create, server_accept_eula, server_install, server_start, server_command, server_log, server_stop.
+
+- Paper comes only from PaperMC's download service (fill.papermc.io, files on fill-data.papermc.io, no redirects followed), newest STABLE build. Sean allows the exact file name, build, size, address and SHA-256 in the Allow window. The file is written as `.part`, checked for size and SHA-256, and only then renamed; a mismatch deletes it.
+- Servers live in `VCC\test-servers\<name>`, created with server-ip 127.0.0.1, RCON and query off, online-mode on. Before every start the workbench refuses a server whose server-ip isn't 127.0.0.1/localhost, or with RCON, query, Velocity forwarding or BungeeCord forwarding on.
+- The Minecraft EULA is accepted only through Sean's Allow window (links https://aka.ms/MinecraftEULA).
+- One server at a time, Java 21 only, heap 1024–6144 MB (default 2048), 6 h limit, killed by job_cancel and the emergency stop. Console commands are one line of at most 256 characters.
+- Only jars already filed under `builds/` can be copied into a server's plugins folder.
+
+Limits, stated plainly: binding to 127.0.0.1 stops other computers from joining, but a plugin running on the test server runs as Sean's account and could still open its own outbound connections. Plugins only come from Sean's own builds folder; outbound blocking needs stage 3 (or a Windows Firewall rule, which is a system change and needs Sean's OK).

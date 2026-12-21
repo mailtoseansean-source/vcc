@@ -37,6 +37,36 @@ public final class WorkbenchTools {
 
     private record Build(Path project, String name) {}
 
+    /** Where Paper builds come from: PaperMC in real use, a fake in tests. */
+    public interface PaperSource {
+        String buildsJson(String version) throws Exception;
+        Path download(PaperDownloads.Build b, Path dir) throws Exception;
+    }
+
+    static final Duration SERVER_LIMIT = Duration.ofHours(6);
+    static final int SERVER_MEMORY_DEFAULT = 2048, SERVER_MEMORY_MAX = 6144;
+    static final java.util.regex.Pattern COMMAND = java.util.regex.Pattern.compile("[^\\p{Cntrl}]{1,256}");
+    private final Map<String, Job> servers = new ConcurrentHashMap<>();
+    private PaperSource paper = defaultPaperSource();
+
+    /** Replaces where Paper builds come from (tests). */
+    public void paperSource(PaperSource p) {
+        this.paper = p;
+    }
+
+    private static PaperSource defaultPaperSource() {
+        java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(20)).build();
+        return new PaperSource() {
+            @Override public String buildsJson(String version) throws Exception {
+                return PaperDownloads.fetchBuildsJson(http, version);
+            }
+            @Override public Path download(PaperDownloads.Build b, Path dir) throws Exception {
+                return PaperDownloads.download(http, b, dir);
+            }
+        };
+    }
+
     private final Workspace ws;
     private final StopSwitch stop;
     private final JobRunner runner;
@@ -73,6 +103,23 @@ public final class WorkbenchTools {
         r.register(def("job_status", "Waits up to 45 s for a job and reports its state, the end of its output and where its outputs went.",
                 "{\"id\":{\"type\":\"string\"}}", true, false, "id"), this::jobStatus);
         r.register(def("job_cancel", "Stops one running job and everything it started.", "{\"id\":{\"type\":\"string\"}}", false, true, "id"), this::jobCancel);
+        String nameProp = "\"name\":{\"type\":\"string\",\"description\":\"Test server folder name under test-servers/, e.g. test1\"}";
+        r.register(def("paper_download", "Downloads a Paper server jar from PaperMC (fill.papermc.io) into downloads/, after Sean allows the exact file, source and size on his PC. Checked against PaperMC's SHA-256.",
+                "{\"version\":{\"type\":\"string\",\"description\":\"Minecraft version, e.g. 1.21.11\"}}", false, false, "version"), this::paperDownload);
+        r.register(def("server_create", "Creates a local-only Paper test server in test-servers/<name> from a jar in downloads/ (server-ip 127.0.0.1, RCON and query off). Never touches Valeria.",
+                "{" + nameProp + ",\"jar\":{\"type\":\"string\",\"description\":\"Jar file name in downloads/\"}}", false, false, "name", "jar"), this::serverCreate);
+        r.register(def("server_accept_eula", "Asks Sean in an Allow window to accept the Minecraft EULA for one test server.",
+                "{" + nameProp + "}", false, false, "name"), this::serverEula);
+        r.register(def("server_install", "Copies a jar filed under builds/ into a test server's plugins/ folder.",
+                "{" + nameProp + ",\"build\":{\"type\":\"string\",\"description\":\"Path under builds/, e.g. myplugin/1.0-20261221-080000/myplugin-1.0.jar\"}}", false, false, "name", "build"), this::serverInstall);
+        r.register(def("server_start", "Starts a test server with Java 21 after checking it is local-only and the EULA is accepted. Waits up to 2 minutes for it to finish loading.",
+                "{" + nameProp + ",\"memory_mb\":{\"type\":\"integer\",\"description\":\"Heap in MB, 1024-" + SERVER_MEMORY_MAX + ", default " + SERVER_MEMORY_DEFAULT + "\"}}", false, false, "name"), this::serverStart);
+        r.register(def("server_command", "Types one console command into a running test server and returns the new output.",
+                "{" + nameProp + ",\"command\":{\"type\":\"string\"}}", false, false, "name", "command"), this::serverCommand);
+        r.register(def("server_log", "The end of a test server's console output (secrets redacted).",
+                "{" + nameProp + ",\"lines\":{\"type\":\"integer\"}}", true, false, "name"), this::serverLog);
+        r.register(def("server_stop", "Stops a test server cleanly (saves the world), killing it after 60 s if it hangs.",
+                "{" + nameProp + "}", false, true, "name"), this::serverStop);
         r.register(def("emergency_stop", "Kills every running job and server and blocks new ones until Sean deletes VCC\\STOP.",
                 "{\"reason\":{\"type\":\"string\"}}", false, true), this::emergencyStop);
     }
@@ -256,6 +303,161 @@ public final class WorkbenchTools {
         runner.killAll(Job.State.STOPPED, reason);
         log.event("emergency_stop", obj("reason", reason));
         return ToolResult.text("Emergency stop is on: every job's process tree was killed and new jobs are refused. Sean deletes VCC\\STOP to resume. (Until stage 3, a process that detached from a tree can survive.)");
+    }
+
+    // ---- test servers ----
+
+    private ToolResult paperDownload(JsonObject a) throws Exception {
+        if (stop.isOn()) return refuse("paper_download", a, StopSwitch.MESSAGE);
+        String version = str(a, "version");
+        PaperDownloads.Build b;
+        try {
+            b = PaperDownloads.latestStable(version, paper.buildsJson(version));
+        } catch (WorkbenchException e) {
+            return refuse("paper_download", a, e.getMessage());
+        }
+        String mb = String.format(java.util.Locale.ROOT, "%.1f MB", b.size() / 1048576.0);
+        boolean ok = ask.ask("Allow this download?", "Claude wants to download the Paper server for Minecraft " + version + ".\n\n"
+                + "File: " + b.fileName() + " (build " + b.number() + ")\nSize: " + mb + "\nFrom: " + b.url() + "\n"
+                + "SHA-256: " + b.sha256() + "\n\nSaved to VCC\\downloads. The file is checked against PaperMC's SHA-256 and deleted if it doesn't match.");
+        JsonObject d = obj("file", b.fileName());
+        d.addProperty("allowed", ok);
+        log.event("approval", d);
+        if (!ok) return refuse("paper_download", a, "Sean denied the download (or didn't answer in 2 minutes).");
+        Path f;
+        try {
+            f = paper.download(b, ws.resolve("downloads"));
+        } catch (WorkbenchException e) {
+            return refuse("paper_download", a, e.getMessage());
+        }
+        log.event("download", obj("file", f.toString()));
+        return ToolResult.text("Downloaded and checked " + b.fileName() + " (" + mb + ", SHA-256 " + b.sha256() + ") to " + f);
+    }
+
+    private ToolResult serverCreate(JsonObject a) throws Exception {
+        try {
+            Path dir = TestServers.create(ws, str(a, "name"), str(a, "jar"));
+            return ToolResult.text("Created " + dir + " (local-only: server-ip 127.0.0.1, RCON and query off). Next: server_accept_eula.");
+        } catch (WorkbenchException e) {
+            return refuse("server_create", a, e.getMessage());
+        }
+    }
+
+    private ToolResult serverEula(JsonObject a) throws Exception {
+        Path dir;
+        try {
+            dir = TestServers.dir(ws, str(a, "name"));
+        } catch (WorkbenchException e) {
+            return refuse("server_accept_eula", a, e.getMessage());
+        }
+        if (!Files.isDirectory(dir)) return refuse("server_accept_eula", a, "No test server called \"" + str(a, "name") + "\".");
+        boolean ok = ask.ask("Accept the Minecraft EULA?", "To run the local test server \"" + str(a, "name") + "\", you must accept the Minecraft End User License Agreement:\n"
+                + TestServers.EULA_URL + "\n\nAllow means you have read it and accept it for this server.");
+        JsonObject d = obj("eula", str(a, "name"));
+        d.addProperty("allowed", ok);
+        log.event("approval", d);
+        if (!ok) return refuse("server_accept_eula", a, "Sean didn't accept the EULA, so the server can't start.");
+        TestServers.acceptEula(dir);
+        return ToolResult.text("EULA accepted for " + str(a, "name") + ". Next: server_start.");
+    }
+
+    private ToolResult serverInstall(JsonObject a) throws Exception {
+        try {
+            Path dir = TestServers.dir(ws, str(a, "name"));
+            if (!Files.isDirectory(dir)) throw new WorkbenchException("No test server called \"" + str(a, "name") + "\".");
+            String rel = str(a, "build");
+            if (!rel.endsWith(".jar")) throw new WorkbenchException("Give a .jar under builds/.");
+            Path jar = ws.resolve("builds/" + rel);
+            if (!jar.startsWith(ws.resolve("builds")) || rel.contains("..")) throw new WorkbenchException("Only jars filed under builds/ can be installed.");
+            if (!Files.isRegularFile(jar)) throw new WorkbenchException("There's no builds/" + rel + ".");
+            Path plugins = Files.createDirectories(dir.resolve("plugins"));
+            Path target = plugins.resolve(jar.getFileName().toString());
+            Files.copy(jar, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            String note = servers.containsKey(str(a, "name")) && servers.get(str(a, "name")).state() == Job.State.RUNNING
+                    ? " Restart the server (server_stop, server_start) to load it." : "";
+            return ToolResult.text("Copied to " + target + "." + note);
+        } catch (WorkbenchException e) {
+            return refuse("server_install", a, e.getMessage());
+        }
+    }
+
+    private ToolResult serverStart(JsonObject a) throws Exception {
+        if (stop.isOn()) return refuse("server_start", a, StopSwitch.MESSAGE);
+        String name = str(a, "name");
+        int mem = a.has("memory_mb") ? a.get("memory_mb").getAsInt() : SERVER_MEMORY_DEFAULT;
+        if (mem < 1024 || mem > SERVER_MEMORY_MAX) return refuse("server_start", a, "memory_mb must be 1024 to " + SERVER_MEMORY_MAX + ".");
+        for (Map.Entry<String, Job> e : servers.entrySet()) {
+            if (e.getValue().state() == Job.State.RUNNING) {
+                return refuse("server_start", a, "Test server \"" + e.getKey() + "\" is already running on port 25565. Stop it first.");
+            }
+        }
+        Path dir;
+        List<String> cmd;
+        Optional<Path> java = java21.get();
+        if (java.isEmpty()) return refuse("server_start", a, "No Java 21 found, so the server is refused instead of using another Java.");
+        try {
+            dir = TestServers.dir(ws, name);
+            TestServers.requireReady(dir);
+            cmd = TestServers.startCommand(java.get(), dir, mem);
+        } catch (WorkbenchException e) {
+            return refuse("server_start", a, e.getMessage());
+        }
+        Job job;
+        try {
+            job = runner.startConsole("server", cmd, dir, Map.of("JAVA_HOME", java.get().toString()), SERVER_LIMIT);
+        } catch (WorkbenchException e) {
+            return refuse("server_start", a, e.getMessage());
+        }
+        servers.put(name, job);
+        boolean done = waitForText(job, "Done (", Duration.ofMinutes(2));
+        String head = done ? "Server \"" + name + "\" is up on 127.0.0.1:25565 (job " + job.id() + ")."
+                : job.state() == Job.State.RUNNING ? "Server \"" + name + "\" is still loading (job " + job.id() + "); check server_log."
+                : "Server \"" + name + "\" stopped while starting: " + job.state() + ".";
+        String text = head + "\nCommand: " + String.join(" ", cmd) + "\n\nLast lines:\n" + job.tail(25);
+        return job.state() == Job.State.RUNNING ? ToolResult.text(text) : ToolResult.error(text);
+    }
+
+    private ToolResult serverCommand(JsonObject a) throws Exception {
+        String command = str(a, "command").strip();
+        if (command.startsWith("/")) command = command.substring(1);
+        if (!COMMAND.matcher(command).matches()) return refuse("server_command", a, "Commands are one line of at most 256 characters.");
+        Job job = servers.get(str(a, "name"));
+        if (job == null || job.state() != Job.State.RUNNING) return refuse("server_command", a, "Test server \"" + str(a, "name") + "\" isn't running.");
+        String before = job.tail(400);
+        job.send(command);
+        Thread.sleep(1500);
+        String after = job.tail(400);
+        String fresh = after.startsWith(before) ? after.substring(before.length()) : job.tail(15);
+        return ToolResult.text("> " + command + "\n" + (fresh.isBlank() ? "(no output yet; check server_log)" : fresh.strip()));
+    }
+
+    private ToolResult serverLog(JsonObject a) {
+        Job job = servers.get(str(a, "name"));
+        if (job == null) return ToolResult.error("Test server \"" + str(a, "name") + "\" hasn't run since the workbench started. Its files are in test-servers/" + str(a, "name") + "/logs.");
+        int lines = a.has("lines") ? Math.max(1, Math.min(200, a.get("lines").getAsInt())) : 40;
+        return ToolResult.text(job.state() + " (" + job.elapsed().toSeconds() + " s)\n" + job.tail(lines));
+    }
+
+    private ToolResult serverStop(JsonObject a) throws Exception {
+        String name = str(a, "name");
+        Job job = servers.get(name);
+        if (job == null || job.state() != Job.State.RUNNING) return refuse("server_stop", a, "Test server \"" + name + "\" isn't running.");
+        job.send("stop");
+        if (job.waitFor(Duration.ofSeconds(60)) == Job.State.RUNNING) {
+            runner.cancel(job.id());
+            return ToolResult.text("The server didn't stop within 60 s, so it was killed (the world may not have saved).");
+        }
+        return ToolResult.text("Stopped \"" + name + "\" cleanly.\n" + job.tail(5));
+    }
+
+    private static boolean waitForText(Job job, String text, Duration max) throws InterruptedException {
+        long end = System.nanoTime() + max.toNanos();
+        while (System.nanoTime() < end) {
+            if (job.tail(60).contains(text)) return true;
+            if (job.state() != Job.State.RUNNING) return job.tail(60).contains(text);
+            Thread.sleep(250);
+        }
+        return false;
     }
 
     // ---- helpers ----

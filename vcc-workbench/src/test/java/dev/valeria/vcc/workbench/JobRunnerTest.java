@@ -64,6 +64,21 @@ public class JobRunnerTest {
         assertEquals(day, 1, day.split("kill_all", -1).length - 1);
     }
 
+    @Test public void consoleJobsAcceptInputLines() throws Exception {
+        Job j = runner().startConsole("server", List.of("sh", "-c", "read a; echo got $a; read b; echo got $b"),
+                tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
+        j.send("list");
+        j.send("stop");
+        assertEquals(Job.State.DONE, j.waitFor(Duration.ofSeconds(10)));
+        assertTrue(j.tail(5), j.tail(5).contains("got list"));
+        assertTrue(j.tail(5), j.tail(5).contains("got stop"));
+    }
+
+    @Test(expected = java.io.IOException.class) public void buildJobsHaveNoConsole() throws Exception {
+        Job j = runner().start("test", List.of("sh", "-c", "sleep 2"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
+        j.send("hi");
+    }
+
     @Test public void successIsDone() throws Exception {
         Job j = runner().start("test", List.of("sh", "-c", "true"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
         assertEquals(Job.State.DONE, j.waitFor(Duration.ofSeconds(10)));

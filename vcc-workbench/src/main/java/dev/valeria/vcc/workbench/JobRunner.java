@@ -55,6 +55,17 @@ public final class JobRunner implements AutoCloseable {
 
     public Job start(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
             throws WorkbenchException, IOException {
+        return start(kind, command, dir, env, limit, false);
+    }
+
+    /** Like {@link #start}, but the job keeps a console Claude can type into with {@link Job#send}. */
+    public Job startConsole(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
+            throws WorkbenchException, IOException {
+        return start(kind, command, dir, env, limit, true);
+    }
+
+    private Job start(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit, boolean console)
+            throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
         if (blocked.isPresent()) throw new WorkbenchException(blocked.get());
         String id = kind + "-" + LocalDateTime.now().format(ID) + "-" + counter.incrementAndGet();
@@ -63,8 +74,10 @@ public final class JobRunner implements AutoCloseable {
         ProcessBuilder pb = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true);
         pb.environment().putAll(env);
         Process p = pb.start();
-        p.getOutputStream().close(); // no console input for build jobs
-        Job job = new Job(id, kind, logFile, Instant.now(), limit, p);
+        java.io.Writer in = null;
+        if (console) in = new java.io.OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8);
+        else p.getOutputStream().close(); // build jobs get no console input
+        Job job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
         jobs.put(id, job);
         Thread pump = new Thread(() -> pump(job), "vcc-workbench-" + id);
         pump.setDaemon(true);

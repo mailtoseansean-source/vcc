@@ -19,8 +19,10 @@ public final class Job {
     private volatile Integer exitCode;
     private volatile Instant ended;
     private volatile boolean killing;
+    private final java.io.Writer console;
 
-    Job(String id, String kind, Path log, Instant started, Duration limit, Process process) {
+    Job(String id, String kind, Path log, Instant started, Duration limit, Process process, java.io.Writer console) {
+        this.console = console;
         this.id = id;
         this.kind = kind;
         this.log = log;
@@ -40,6 +42,15 @@ public final class Job {
 
     public Duration elapsed() {
         return Duration.between(started, ended == null ? Instant.now() : ended);
+    }
+
+    /** Types one line into the job's console (servers only). */
+    public synchronized void send(String line) throws IOException {
+        if (console == null) throw new IOException("This job has no console.");
+        if (state != State.RUNNING) throw new IOException("The job isn't running.");
+        console.write(line);
+        console.write("\n");
+        console.flush();
     }
 
     /** Marks the job as being killed: from now on only the killer sets its end state. */

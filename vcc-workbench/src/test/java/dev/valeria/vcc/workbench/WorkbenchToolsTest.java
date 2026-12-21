@@ -30,6 +30,7 @@ public class WorkbenchToolsTest {
     private ToolRegistry registry;
     private final List<String> asked = new ArrayList<>();
     private boolean answer = true;
+    private int downloads;
 
     @Before public void setUp() throws Exception {
         root = tmp.getRoot().toPath().toRealPath();
@@ -42,8 +43,25 @@ public class WorkbenchToolsTest {
         ApprovalStore store = new ApprovalStore(root.resolve("logs/approvals.json"));
         Approvals approvals = (title, body) -> { asked.add(title + "\n" + body); return answer; };
         registry = new ToolRegistry();
-        new WorkbenchTools(ws, stop, runner, log, store, approvals, () -> Optional.of(java21), Clock.systemUTC(),
-                Duration.ofSeconds(20)).register(registry);
+        Path bin = Files.createDirectories(java21.resolve("bin"));
+        // A fake "java" that acts like a server console: prints Done, echoes commands, exits on stop.
+        Files.writeString(bin.resolve(JavaLocator.javaExe()), "#!/bin/sh\necho \"ARGS $*\"\necho 'Done (1.0s)! For help, type \"help\"'\n"
+                + "while read line; do echo \"cmd: $line\"; if [ \"$line\" = stop ]; then echo bye; exit 0; fi; done\n");
+        Files.setPosixFilePermissions(bin.resolve(JavaLocator.javaExe()), PosixFilePermissions.fromString("rwxr-xr-x"));
+        WorkbenchTools tools = new WorkbenchTools(ws, stop, runner, log, store, approvals, () -> Optional.of(java21), Clock.systemUTC(),
+                Duration.ofSeconds(20));
+        tools.paperSource(new WorkbenchTools.PaperSource() {
+            @Override public String buildsJson(String version) {
+                return "[{\"id\": 41, \"channel\": \"STABLE\", \"downloads\": {\"server:default\": {\"name\": \"paper-" + version + "-41.jar\","
+                        + "\"url\": \"https://fill-data.papermc.io/v1/objects/aa/paper-" + version + "-41.jar\","
+                        + "\"checksums\": {\"sha256\": \"" + "a".repeat(64) + "\"}, \"size\": 55000000}}}]";
+            }
+            @Override public Path download(PaperDownloads.Build b, Path dir) throws java.io.IOException {
+                downloads++;
+                return Files.writeString(dir.resolve(b.fileName()), "jar");
+            }
+        });
+        tools.register(registry);
     }
 
     @After public void tearDown() {
@@ -75,7 +93,92 @@ public class WorkbenchToolsTest {
         Set<String> names = new java.util.HashSet<>();
         list.forEach(e -> names.add(e.getAsJsonObject().get("name").getAsString()));
         assertEquals(Set.of("workbench_status", "workspace_init", "java_info", "gradle_run", "job_status",
-                "job_cancel", "emergency_stop"), names);
+                "job_cancel", "emergency_stop", "paper_download", "server_create", "server_accept_eula", "server_install",
+                "server_start", "server_command", "server_log", "server_stop"), names);
+    }
+
+    @Test public void paperDownloadAsksWithFileSourceAndSize() throws Exception {
+        String out = call("paper_download", "{\"version\":\"1.21.11\"}");
+        assertFalse(out, out.startsWith("ERROR"));
+        assertEquals(1, asked.size());
+        assertTrue(asked.get(0), asked.get(0).contains("paper-1.21.11-41.jar"));
+        assertTrue(asked.get(0), asked.get(0).contains("fill-data.papermc.io"));
+        assertTrue(asked.get(0), asked.get(0).contains("52.5 MB"));
+        assertTrue(Files.exists(root.resolve("downloads/paper-1.21.11-41.jar")));
+    }
+
+    @Test public void deniedDownloadDownloadsNothing() throws Exception {
+        answer = false;
+        assertTrue(call("paper_download", "{\"version\":\"1.21.11\"}").startsWith("ERROR"));
+        assertEquals(0, downloads);
+    }
+
+    private void readyServer() throws Exception {
+        call("paper_download", "{\"version\":\"1.21.11\"}");
+        String c = call("server_create", "{\"name\":\"test1\",\"jar\":\"paper-1.21.11-41.jar\"}");
+        assertFalse(c, c.startsWith("ERROR"));
+        String e = call("server_accept_eula", "{\"name\":\"test1\"}");
+        assertFalse(e, e.startsWith("ERROR"));
+    }
+
+    @Test public void eulaNeedsSeansAllowAndLinksTheEula() throws Exception {
+        call("paper_download", "{\"version\":\"1.21.11\"}");
+        call("server_create", "{\"name\":\"test1\",\"jar\":\"paper-1.21.11-41.jar\"}");
+        answer = false;
+        assertTrue(call("server_accept_eula", "{\"name\":\"test1\"}").startsWith("ERROR"));
+        assertTrue(asked.get(asked.size() - 1).contains("https://aka.ms/MinecraftEULA"));
+        assertTrue(call("server_start", "{\"name\":\"test1\"}").contains("EULA"));
+    }
+
+    @Test public void serverStartsTakesCommandsAndStops() throws Exception {
+        readyServer();
+        String s = call("server_start", "{\"name\":\"test1\",\"memory_mb\":2048}");
+        assertFalse(s, s.startsWith("ERROR"));
+        assertTrue(s, s.contains("Done"));
+        assertTrue(s, s.contains("-Xmx2048M"));
+        String c = call("server_command", "{\"name\":\"test1\",\"command\":\"list\"}");
+        assertTrue(c, c.contains("cmd: list"));
+        assertTrue(call("server_log", "{\"name\":\"test1\"}").contains("cmd: list"));
+        String st = call("server_stop", "{\"name\":\"test1\"}");
+        assertTrue(st, st.contains("Stopped"));
+    }
+
+    @Test public void serverRefusesAfterSomeoneOpensItToTheNetwork() throws Exception {
+        readyServer();
+        Path props = root.resolve("test-servers/test1/server.properties");
+        Files.writeString(props, Files.readString(props).replace("server-ip=127.0.0.1", "server-ip="));
+        String s = call("server_start", "{\"name\":\"test1\"}");
+        assertTrue(s, s.startsWith("ERROR") && s.contains("server-ip"));
+    }
+
+    @Test public void serverCommandsAreSingleShortLines() throws Exception {
+        readyServer();
+        call("server_start", "{\"name\":\"test1\"}");
+        assertTrue(call("server_command", "{\"name\":\"test1\",\"command\":\"say a\\nstop\"}").startsWith("ERROR"));
+        assertTrue(call("server_command", "{\"name\":\"test1\",\"command\":\"" + "x".repeat(300) + "\"}").startsWith("ERROR"));
+        call("server_stop", "{\"name\":\"test1\"}");
+    }
+
+    @Test public void memoryIsCapped() throws Exception {
+        readyServer();
+        assertTrue(call("server_start", "{\"name\":\"test1\",\"memory_mb\":64000}").startsWith("ERROR"));
+    }
+
+    @Test public void installCopiesOnlyFiledBuildsIntoPlugins() throws Exception {
+        readyServer();
+        Path built = Files.createDirectories(root.resolve("builds/myplugin/1.0-20261221-080000"));
+        Files.writeString(built.resolve("myplugin-1.0.jar"), "jar");
+        String ok = call("server_install", "{\"name\":\"test1\",\"build\":\"myplugin/1.0-20261221-080000/myplugin-1.0.jar\"}");
+        assertFalse(ok, ok.startsWith("ERROR"));
+        assertTrue(Files.exists(root.resolve("test-servers/test1/plugins/myplugin-1.0.jar")));
+        assertTrue(call("server_install", "{\"name\":\"test1\",\"build\":\"../downloads/paper-1.21.11-41.jar\"}").startsWith("ERROR"));
+    }
+
+    @Test public void emergencyStopBlocksServers() throws Exception {
+        readyServer();
+        call("emergency_stop", "{}");
+        assertTrue(call("server_start", "{\"name\":\"test1\"}").contains("Emergency stop"));
+        assertTrue(call("paper_download", "{\"version\":\"1.21.11\"}").contains("Emergency stop"));
     }
 
     @Test public void firstBuildAsksThenRunsWithJava21AndOrganizesOutputs() throws Exception {
