@@ -91,9 +91,92 @@ public class WinEndToEndTest {
         assertTrue(TestServers.hasMojangJar(dir));
 
         TestServers.setOnlineMode(dir, false);
+        relayCheck = true;
         String second = runServer(dir, false, "plugins");
+        relayCheck = false;
+        assertTrue("status ping through the relay: " + pingResult, pingResult.contains("\"version\""));
         assertTrue(second, second.contains("Done ("));
         assertTrue(second, second.contains("Starting Minecraft server on 127.0.0.1:25590"));
+    }
+
+    private static String pingThroughRelay(Path dir, Path[] o) {
+        Path sock = dir.resolve(dev.valeria.vcc.workbench.sandbox.Relay.SOCKET_NAME);
+        try {
+            Path classes = Path.of(dev.valeria.vcc.workbench.sandbox.Relay.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Proc relay = launcher.launch(new LaunchSpec(List.of(java.resolve("bin").resolve("java.exe").toString(), "-Xmx64m", "-cp", classes.toString(),
+                    "dev.valeria.vcc.workbench.sandbox.Relay", sock.toString(), "25590"), dir, Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + o[0]),
+                    new Limits(512, 10, 4), "vcc.server.e2e", List.of(dir, o[0], o[1]), List.of(java, classes), false, o[0], o[1]));
+            try (relay) {
+                BufferedReader r = new BufferedReader(new InputStreamReader(relay.output(), StandardCharsets.UTF_8));
+                String line = r.readLine();
+                System.out.println("RELAY inside: " + line);
+                int port;
+                try (java.net.ServerSocket free = new java.net.ServerSocket(0)) {
+                    port = free.getLocalPort();
+                }
+                try (dev.valeria.vcc.workbench.sandbox.Relay.Outside out = new dev.valeria.vcc.workbench.sandbox.Relay.Outside(port, sock)) {
+                    String json = statusPing(port);
+                    System.out.println("RELAY status ping: " + json);
+                    return json;
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("RELAY failed: " + e);
+            return e.toString();
+        }
+    }
+
+    private static boolean relayCheck;
+    private static String pingResult = "";
+
+    /** A Minecraft "server list ping" (handshake + status request), the same thing the multiplayer screen sends. */
+    static String statusPing(int port) throws Exception {
+        try (java.net.Socket s = new java.net.Socket()) {
+            s.connect(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port), 5000);
+            s.setSoTimeout(10000);
+            java.io.ByteArrayOutputStream hs = new java.io.ByteArrayOutputStream();
+            writeVarInt(hs, 0x00);
+            writeVarInt(hs, 774);
+            byte[] host = "localhost".getBytes(StandardCharsets.UTF_8);
+            writeVarInt(hs, host.length);
+            hs.write(host);
+            hs.write((port >> 8) & 0xFF);
+            hs.write(port & 0xFF);
+            writeVarInt(hs, 1);
+            java.io.OutputStream out = s.getOutputStream();
+            java.io.ByteArrayOutputStream pkt = new java.io.ByteArrayOutputStream();
+            writeVarInt(pkt, hs.size());
+            hs.writeTo(pkt);
+            writeVarInt(pkt, 1);
+            pkt.write(0x00);
+            out.write(pkt.toByteArray());
+            out.flush();
+            java.io.DataInputStream in = new java.io.DataInputStream(s.getInputStream());
+            readVarInt(in);
+            readVarInt(in);
+            byte[] json = new byte[readVarInt(in)];
+            in.readFully(json);
+            return new String(json, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void writeVarInt(java.io.OutputStream o, int v) throws java.io.IOException {
+        while ((v & ~0x7F) != 0) {
+            o.write((v & 0x7F) | 0x80);
+            v >>>= 7;
+        }
+        o.write(v);
+    }
+
+    private static int readVarInt(java.io.DataInputStream in) throws java.io.IOException {
+        int v = 0, shift = 0;
+        byte b;
+        do {
+            b = in.readByte();
+            v |= (b & 0x7F) << shift;
+            shift += 7;
+        } while ((b & 0x80) != 0);
+        return v;
     }
 
     private static String runServer(Path dir, boolean network, String command) throws Exception {
@@ -129,6 +212,7 @@ public class WinEndToEndTest {
                 in.write(command + "\n");
                 in.flush();
                 Thread.sleep(3000);
+                if (relayCheck) pingResult = pingThroughRelay(dir, o);
                 in.write("stop\n");
                 in.flush();
                 ended = p.waitFor(Duration.ofSeconds(90));

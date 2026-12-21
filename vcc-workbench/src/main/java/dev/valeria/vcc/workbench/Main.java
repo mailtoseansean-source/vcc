@@ -55,13 +55,15 @@ public final class Main {
         Optional<Path> javaOverride = java;
         Optional<Path> java21 = JavaLocator.find21(javaOverride, JavaLocator.DEFAULT_SEARCH);
         ToolRegistry registry = new ToolRegistry();
-        new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new WindowApprovals(approvalsFile().getParent().resolve("asks"), Duration.ofSeconds(ApprovalWindow.TIMEOUT_SECONDS + 10), WindowApprovals.defaultLauncher()),
-                () -> java21, clock, Duration.ofSeconds(50)).register(registry);
+        WorkbenchTools tools = new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new WindowApprovals(approvalsFile().getParent().resolve("asks"), Duration.ofSeconds(ApprovalWindow.TIMEOUT_SECONDS + 10), WindowApprovals.defaultLauncher()),
+                () -> java21, clock, Duration.ofSeconds(50));
+        tools.register(registry);
         com.google.gson.JsonObject started = new com.google.gson.JsonObject();
         started.addProperty("version", version());
         started.addProperty("java", Runtime.version().toString());
         started.addProperty("isolation", launcher.describe());
         log.event("start", started);
+        relayRuntime(tools, ws);
         System.err.println("[vcc-workbench] workspace " + ws.root() + ", Java 21 " + java21.map(Path::toString).orElse("NOT FOUND"));
         McpProtocol protocol = new McpProtocol(registry, Optional::empty, "vcc-workbench", version(),
                 "Local build helper for Sean's VCC workspace. Only listed jobs; changed build scripts need Sean's Allow. Jobs run in a Windows sandbox; workbench_status says what is enforced.");
@@ -89,6 +91,23 @@ public final class Main {
         } catch (ReflectiveOperationException | LinkageError e) {
             Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null ? ite.getCause() : e;
             return new dev.valeria.vcc.workbench.sandbox.RefusingLauncher("couldn't load the Windows sandbox: " + cause);
+        }
+    }
+
+    /**
+     * The relay half that runs inside a server's sandbox needs this helper's classes. It gets a copy in
+     * VCC\sandboxes\shared\bin, never read access to ~/.vcc where the helper and its approvals live.
+     */
+    static void relayRuntime(WorkbenchTools tools, Workspace ws) {
+        try {
+            Path jar = Path.of(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            if (!java.nio.file.Files.isRegularFile(jar)) return; // running from classes (tests): no relay
+            Path bin = java.nio.file.Files.createDirectories(ws.root().resolve("sandboxes").resolve("shared").resolve("bin"));
+            Path copy = bin.resolve("vcc-workbench.jar");
+            java.nio.file.Files.copy(jar, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            tools.relayRuntime(Path.of(System.getProperty("java.home")), copy);
+        } catch (Exception e) {
+            System.err.println("[vcc-workbench] joining test servers won't work this session: " + e);
         }
     }
 

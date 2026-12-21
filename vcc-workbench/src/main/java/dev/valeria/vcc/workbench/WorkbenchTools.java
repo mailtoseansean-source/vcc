@@ -49,6 +49,15 @@ public final class WorkbenchTools {
     private final Map<String, Job> servers = new ConcurrentHashMap<>();
     private PaperSource paper = defaultPaperSource();
 
+    /** Java and helper jar used for the relay half that runs inside a server's sandbox; null means no relay. */
+    private Path relayJavaHome, relayJar;
+    private final Map<String, Object[]> relays = new ConcurrentHashMap<>(); // server name -> {Relay.Outside, Job}
+
+    public void relayRuntime(Path javaHome, Path helperJar) {
+        this.relayJavaHome = javaHome;
+        this.relayJar = helperJar;
+    }
+
     /** Replaces where Paper builds come from (tests). */
     public void paperSource(PaperSource p) {
         this.paper = p;
@@ -464,6 +473,7 @@ public final class WorkbenchTools {
             return refuse("server_start", a, e.getMessage());
         }
         TestServers.setOnlineMode(dir, internet);
+        if (relayJar != null) TestServers.setProperty(dir, "server-port", String.valueOf(dev.valeria.vcc.workbench.sandbox.Relay.SERVER_PORT));
         Job job;
         try {
             Path[] own = sandboxFolders(box);
@@ -476,7 +486,8 @@ public final class WorkbenchTools {
         }
         servers.put(name, job);
         boolean done = waitForText(job, "Done (", Duration.ofMinutes(2));
-        String head = done ? "Server \"" + name + "\" is up on 127.0.0.1:25565 (job " + job.id() + "), " + (internet ? "WITH internet, online-mode on" : "offline, online-mode off") + "."
+        String join = done ? startRelay(name, dir, box) : "";
+        String head = done ? "Server \"" + name + "\" is up (job " + job.id() + "), " + (internet ? "WITH internet, online-mode on" : "offline, online-mode off") + ". " + join
                 : job.state() == Job.State.RUNNING ? "Server \"" + name + "\" is still loading (job " + job.id() + "); check server_log."
                 : "Server \"" + name + "\" stopped while starting: " + job.state() + ".";
         String text = head + "\nEnforced: " + job.enforcement() + "\nCommand: " + String.join(" ", cmd) + "\n\nLast lines:\n" + job.tail(25);
@@ -504,9 +515,52 @@ public final class WorkbenchTools {
         return ToolResult.text(job.state() + " (" + job.elapsed().toSeconds() + " s)\n" + job.tail(lines));
     }
 
+    /**
+     * Starts the relay so Sean's Minecraft client can join at localhost:25565: a small relay in the server's own
+     * sandbox (no network, tiny limits) and a 127.0.0.1-only listener in the helper. Both only copy bytes.
+     */
+    private String startRelay(String name, Path dir, String box) {
+        if (relayJar == null) return "";
+        stopRelay(name);
+        try {
+            Path sock = dir.resolve(dev.valeria.vcc.workbench.sandbox.Relay.SOCKET_NAME);
+            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), sock);
+            Path[] own = sandboxFolders(box);
+            Job relay = runner.start("relay", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of(
+                    relayJavaHome.resolve("bin").resolve(JavaLocator.javaExe()).toString(), "-Xmx64m", "-cp", relayJar.toString(),
+                    "dev.valeria.vcc.workbench.sandbox.Relay", sock.toString(), String.valueOf(dev.valeria.vcc.workbench.sandbox.Relay.SERVER_PORT)), dir,
+                    Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + own[0] + " -Djava.io.tmpdir=" + own[1]),
+                    new dev.valeria.vcc.workbench.sandbox.Limits(512, 10, 4), box, List.of(dir, own[0], own[1]),
+                    List.of(relayJavaHome, relayJar.getParent()), false, own[0], own[1]), SERVER_LIMIT);
+            if (!waitForText(relay, "RELAY READY", Duration.ofSeconds(30))) {
+                runner.cancel(relay.id());
+                return "The relay for joining didn't start, so only the console works: " + relay.tail(5);
+            }
+            dev.valeria.vcc.workbench.sandbox.Relay.Outside out = new dev.valeria.vcc.workbench.sandbox.Relay.Outside(
+                    dev.valeria.vcc.workbench.sandbox.Relay.CLIENT_PORT, sock);
+            relays.put(name, new Object[]{out, relay});
+            return "Join from Minecraft at localhost:" + dev.valeria.vcc.workbench.sandbox.Relay.CLIENT_PORT + " (Multiplayer > Direct Connection).";
+        } catch (Exception e) {
+            stopRelay(name);
+            return "Joining isn't available this session (" + e.getMessage() + "); the console works.";
+        }
+    }
+
+    private void stopRelay(String name) {
+        Object[] r = relays.remove(name);
+        if (r == null) return;
+        try {
+            ((dev.valeria.vcc.workbench.sandbox.Relay.Outside) r[0]).close();
+        } catch (Exception ignored) {
+            // already closed
+        }
+        runner.cancel(((Job) r[1]).id());
+    }
+
     private ToolResult serverStop(JsonObject a) throws Exception {
         String name = str(a, "name");
         Job job = servers.get(name);
+        stopRelay(name);
         if (job == null || job.state() != Job.State.RUNNING) return refuse("server_stop", a, "Test server \"" + name + "\" isn't running.");
         job.send("stop");
         if (job.waitFor(Duration.ofSeconds(60)) == Job.State.RUNNING) {

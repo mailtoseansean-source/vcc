@@ -341,6 +341,14 @@ public class WinSandboxTest {
         }
     }
 
+    @Test public void reportTempFilesOnTheDriveLetter() throws Exception {
+        System.out.println("TEMPFILE inside sandbox (drive letter): " + run("tempfile", tmp.toString()).lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
+        Process outside = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(), "--enable-native-access=ALL-UNNAMED", "-cp", classpath,
+                SandboxProbe.class.getName(), "tempfile", tmp.toString()).redirectErrorStream(true).start();
+        System.out.println("TEMPFILE outside sandbox (real path): " + new String(outside.getInputStream().readAllBytes()).strip());
+        outside.waitFor();
+    }
+
     // ---- fail closed ----
 
     @Test public void failsClosedWhenAGrantIsImpossible() {

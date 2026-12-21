@@ -131,6 +131,32 @@ public final class SandboxProbe {
                         }
                     }
                 }
+                case "tempfile" -> {
+                    StringBuilder r = new StringBuilder();
+                    try {
+                        java.io.File f = java.io.File.createTempFile("vcc", ".tmp", new java.io.File(a[1]));
+                        r.append("io.createTempFile OK ").append(f).append("; ");
+                    } catch (Throwable t) {
+                        r.append("io.createTempFile FAIL ").append(t.getMessage()).append("; ");
+                    }
+                    try {
+                        r.append("nio.createTempFile OK ").append(Files.createTempFile(Path.of(a[1]), "vcc", ".tmp")).append("; ");
+                    } catch (Throwable t) {
+                        r.append("nio.createTempFile FAIL ").append(t.getMessage()).append("; ");
+                    }
+                    try (var o = new java.io.FileOutputStream(new java.io.File(a[1], "io-write.txt"))) {
+                        o.write(1);
+                        r.append("io.FileOutputStream OK; ");
+                    } catch (Throwable t) {
+                        r.append("io.FileOutputStream FAIL ").append(t.getMessage()).append("; ");
+                    }
+                    try {
+                        r.append("io.canonical ").append(new java.io.File(a[1]).getCanonicalPath()).append("; ");
+                    } catch (Throwable t) {
+                        r.append("io.canonical FAIL ").append(t.getMessage()).append("; ");
+                    }
+                    out(action, r.toString());
+                }
                 case "resolve" -> out(action, "OK " + java.net.InetAddress.getByName(a[1]).getHostAddress());
                 case "breakaway" -> breakaway();
                 case "listen" -> {

@@ -120,6 +120,21 @@ public final class TestServers {
         }
     }
 
+    /** Sets one server.properties value, keeping the rest. */
+    public static void setProperty(Path dir, String key, String value) throws IOException {
+        Path f = dir.resolve("server.properties");
+        List<String> lines = new ArrayList<>(Files.readAllLines(f));
+        boolean found = false;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).trim().startsWith(key + "=")) {
+                lines.set(i, key + "=" + value);
+                found = true;
+            }
+        }
+        if (!found) lines.add(key + "=" + value);
+        Files.write(f, lines);
+    }
+
     /** online-mode follows the session's internet: with no internet Mojang can't check logins. */
     public static void setOnlineMode(Path dir, boolean online) throws IOException {
         Path f = dir.resolve("server.properties");
