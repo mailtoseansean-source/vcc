@@ -157,6 +157,14 @@ public final class SandboxProbe {
                     }
                     out(action, r.toString());
                 }
+                case "symlink" -> {
+                    Files.createSymbolicLink(Path.of(a[1]), Path.of(a[2]));
+                    out(action, "OK created " + a[1]);
+                }
+                case "hardlink" -> {
+                    Files.createLink(Path.of(a[1]), Path.of(a[2]));
+                    out(action, "OK created " + a[1]);
+                }
                 case "resolve" -> out(action, "OK " + java.net.InetAddress.getByName(a[1]).getHostAddress());
                 case "breakaway" -> breakaway();
                 case "listen" -> {

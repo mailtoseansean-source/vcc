@@ -367,6 +367,26 @@ public class WinSandboxTest {
         assertGone(child);
     }
 
+    @Test public void cannotPlantSymlinksOrHardLinksToPersonalFiles() throws Exception {
+        Path docs = Path.of(System.getProperty("user.home"), "Documents");
+        Path target = Files.createDirectories(docs).resolve("vcc-link-target-" + UUID.randomUUID() + ".txt");
+        Files.writeString(target, "personal test data");
+        try {
+            String sym = run("symlink", projA.resolve("sym-" + UUID.randomUUID()).toString(), target.toString());
+            String hard = run("hardlink", projA.resolve("hard-" + UUID.randomUUID()).toString(), target.toString());
+            System.out.println("LINKS from sandbox: " + sym.lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?") + " | "
+                    + hard.lines().filter(l -> l.startsWith("PROBE")).findFirst().orElse("?"));
+            assertTrue(hard, hard.contains("PROBE hardlink DENIED"));
+            // A symlink may be allowed by Windows Developer Mode, but it must not give access: reading through it is checked here.
+            if (sym.contains("PROBE symlink OK")) {
+                Path link = Path.of(sym.lines().filter(l -> l.startsWith("PROBE symlink OK")).findFirst().orElseThrow().substring("PROBE symlink OK created ".length()));
+                assertTrue(run("read", link.toString()).contains("PROBE read DENIED"));
+            }
+        } finally {
+            Files.deleteIfExists(target);
+        }
+    }
+
     // ---- fail closed ----
 
     @Test public void failsClosedWhenAGrantIsImpossible() {

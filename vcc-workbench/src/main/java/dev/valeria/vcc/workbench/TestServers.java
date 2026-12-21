@@ -15,6 +15,23 @@ public final class TestServers {
 
     private TestServers() {}
 
+    /** Reads a file in a server folder (which the server's sandbox can change) without following links. */
+    private static String rd(Path file) throws IOException {
+        try {
+            return dev.valeria.vcc.workbench.sandbox.SafeFiles.read(file.getParent().getParent(), file);
+        } catch (WorkbenchException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
+    private static void wr(Path file, String text) throws IOException {
+        try {
+            dev.valeria.vcc.workbench.sandbox.SafeFiles.write(file.getParent().getParent(), file, text);
+        } catch (WorkbenchException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
     static Path dir(Workspace ws, String name) throws WorkbenchException {
         if (name == null || !name.matches("[A-Za-z0-9_-]{1,32}") || Workspace.badName(name).isPresent()) {
             throw new WorkbenchException("Server names are short folder names like \"test1\", got \"" + name + "\".");
@@ -51,12 +68,12 @@ public final class TestServers {
     }
 
     public static void acceptEula(Path dir) throws IOException {
-        Files.writeString(dir.resolve("eula.txt"), "# Accepted by Sean through the VCC workbench Allow window. " + EULA_URL + "\neula=true\n");
+        wr(dir.resolve("eula.txt"), "# Accepted by Sean through the VCC workbench Allow window. " + EULA_URL + "\neula=true\n");
     }
 
     public static void requireReady(Path dir) throws WorkbenchException, IOException {
         if (!Files.isDirectory(dir)) throw new WorkbenchException("No such test server.");
-        String eula = Files.exists(dir.resolve("eula.txt")) ? Files.readString(dir.resolve("eula.txt")) : "";
+        String eula = Files.exists(dir.resolve("eula.txt")) ? rd(dir.resolve("eula.txt")) : "";
         if (!eula.lines().anyMatch(l -> l.trim().equals("eula=true"))) {
             throw new WorkbenchException("The Minecraft EULA isn't accepted for this server yet: run server_accept_eula first.");
         }
@@ -69,7 +86,7 @@ public final class TestServers {
     public static List<String> check(Path dir) throws IOException {
         List<String> out = new ArrayList<>();
         Properties p = new Properties();
-        try (var r = Files.newBufferedReader(dir.resolve("server.properties"))) {
+        try (var r = new java.io.StringReader(rd(dir.resolve("server.properties")))) {
             p.load(r);
         }
         String ip = p.getProperty("server-ip", "").trim();
@@ -77,9 +94,9 @@ public final class TestServers {
         if ("true".equalsIgnoreCase(p.getProperty("enable-rcon", "false").trim())) out.add("enable-rcon is on");
         if ("true".equalsIgnoreCase(p.getProperty("enable-query", "false").trim())) out.add("enable-query is on");
         Path paperGlobal = dir.resolve("config/paper-global.yml");
-        if (Files.exists(paperGlobal) && yamlFlagOn(Files.readString(paperGlobal), "velocity")) out.add("Velocity proxy forwarding is on (config/paper-global.yml)");
+        if (Files.exists(paperGlobal) && yamlFlagOn(rd(paperGlobal), "velocity")) out.add("Velocity proxy forwarding is on (config/paper-global.yml)");
         Path spigot = dir.resolve("spigot.yml");
-        if (Files.exists(spigot) && Files.readString(spigot).lines().anyMatch(l -> l.trim().toLowerCase(Locale.ROOT).replace(" ", "").equals("bungeecord:true"))) {
+        if (Files.exists(spigot) && rd(spigot).lines().anyMatch(l -> l.trim().toLowerCase(Locale.ROOT).replace(" ", "").equals("bungeecord:true"))) {
             out.add("BungeeCord forwarding is on (spigot.yml)");
         }
         return out;
@@ -123,7 +140,7 @@ public final class TestServers {
     /** Sets one server.properties value, keeping the rest. */
     public static void setProperty(Path dir, String key, String value) throws IOException {
         Path f = dir.resolve("server.properties");
-        List<String> lines = new ArrayList<>(Files.readAllLines(f));
+        List<String> lines = new ArrayList<>(rd(f).lines().toList());
         boolean found = false;
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).trim().startsWith(key + "=")) {
@@ -132,13 +149,13 @@ public final class TestServers {
             }
         }
         if (!found) lines.add(key + "=" + value);
-        Files.write(f, lines);
+        wr(f, String.join("\n", lines) + "\n");
     }
 
     /** online-mode follows the session's internet: with no internet Mojang can't check logins. */
     public static void setOnlineMode(Path dir, boolean online) throws IOException {
         Path f = dir.resolve("server.properties");
-        List<String> lines = new ArrayList<>(Files.readAllLines(f));
+        List<String> lines = new ArrayList<>(rd(f).lines().toList());
         boolean found = false;
         for (int i = 0; i < lines.size(); i++) {
             if (lines.get(i).trim().startsWith("online-mode=")) {
@@ -147,7 +164,7 @@ public final class TestServers {
             }
         }
         if (!found) lines.add("online-mode=" + online);
-        Files.write(f, lines);
+        wr(f, String.join("\n", lines) + "\n");
     }
 
     public static List<String> startCommand(Path java21, Path dir, int memoryMb) throws WorkbenchException, IOException {
