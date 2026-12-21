@@ -7,7 +7,12 @@ import java.time.Instant;
 
 /** One running or finished process tree started by the helper. */
 public final class Job {
-    public enum State { RUNNING, DONE, FAILED, TIMED_OUT, CANCELLED, STOPPED }
+    public enum State { RUNNING, DONE, FAILED, TIMED_OUT, CANCELLED, STOPPED, DISK_LIMIT }
+
+    /** Folders the job may write and how much they may hold together (checked by the helper, not Windows). */
+    volatile java.util.List<Path> writable = java.util.List.of();
+    volatile long diskLimitBytes = Long.MAX_VALUE;
+    volatile long diskUsedBytes;
 
     private final String id;
     private final String kind;

@@ -79,6 +79,36 @@ public class JobRunnerTest {
         j.send("hi");
     }
 
+    @Test public void diskLimitStopsAJobThatWritesTooMuch() throws Exception {
+        long before = JobRunner.diskEverySeconds;
+        JobRunner.diskEverySeconds = 1;
+        try (JobRunner r = runner()) {
+            java.nio.file.Path dir = tmp.newFolder("disk").toPath();
+            Job j = r.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "head -c 40000000 /dev/zero > big.bin; sleep 30"), dir, Map.of(),
+                    new dev.valeria.vcc.workbench.sandbox.Limits(1024, 100, 8, 16), "vcc.test", List.of(dir), List.of(), false), Duration.ofSeconds(60));
+            assertEquals(Job.State.DISK_LIMIT, j.waitFor(Duration.ofSeconds(20)));
+        } finally {
+            JobRunner.diskEverySeconds = before;
+        }
+    }
+
+    @Test public void oldJobLogsArePrunedToTheCap() throws Exception {
+        java.nio.file.Path jobs = tmp.getRoot().toPath().resolve("logs/jobs");
+        java.nio.file.Files.createDirectories(jobs);
+        for (int i = 0; i < JobRunner.MAX_JOB_LOGS + 20; i++) {
+            java.nio.file.Path f = jobs.resolve("old-" + i + ".log");
+            java.nio.file.Files.writeString(f, "x");
+            java.nio.file.Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(1_000_000L + i));
+        }
+        try (JobRunner r = runner()) {
+            try (var s = java.nio.file.Files.list(jobs)) {
+                assertEquals(JobRunner.MAX_JOB_LOGS, s.count());
+            }
+            assertFalse(java.nio.file.Files.exists(jobs.resolve("old-0.log")));
+            assertTrue(java.nio.file.Files.exists(jobs.resolve("old-" + (JobRunner.MAX_JOB_LOGS + 19) + ".log")));
+        }
+    }
+
     @Test public void successIsDone() throws Exception {
         Job j = runner().start("test", List.of("sh", "-c", "true"), tmp.getRoot().toPath(), Map.of(), Duration.ofSeconds(20));
         assertEquals(Job.State.DONE, j.waitFor(Duration.ofSeconds(10)));

@@ -44,6 +44,18 @@ public final class JobRunner implements AutoCloseable {
     });
 
     static final long DEFAULT_MAX_LOG_BYTES = 50L * 1024 * 1024;
+    /** All job logs together stay under this; the oldest are deleted first. */
+    static final long MAX_JOB_LOGS_BYTES = 1024L * 1024 * 1024;
+    static final int MAX_JOB_LOGS = 300;
+    /** Below this much free space on the workspace drive, running jobs are stopped and new ones refused. */
+    static final long MIN_FREE_BYTES = 2L * 1024 * 1024 * 1024;
+    static long diskEverySeconds = 20;
+    private final ScheduledExecutorService disk = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "vcc-workbench-disk");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile boolean lowDisk;
     private final long maxLogBytes;
     private final Launcher launcher;
 
@@ -64,6 +76,8 @@ public final class JobRunner implements AutoCloseable {
         this.stop = stop;
         this.log = log;
         watcher.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
+        disk.scheduleWithFixedDelay(this::diskTick, diskEverySeconds, diskEverySeconds, TimeUnit.SECONDS);
+        pruneJobLogs();
     }
 
     public Job start(String kind, List<String> command, Path dir, Map<String, String> env, Duration limit)
@@ -101,6 +115,9 @@ public final class JobRunner implements AutoCloseable {
             throws WorkbenchException, IOException {
         Optional<String> blocked = stop.blockReason();
         if (blocked.isPresent()) throw new WorkbenchException(blocked.get());
+        if (lowDisk || freeBytes() < MIN_FREE_BYTES) {
+            throw new WorkbenchException("Less than " + MIN_FREE_BYTES / (1024 * 1024 * 1024) + " GB free on the workspace drive, so no job starts. Free some space first.");
+        }
         String id = kind + "-" + LocalDateTime.now().format(ID) + "-" + counter.incrementAndGet();
         Files.createDirectories(jobsDir);
         Path logFile = jobsDir.resolve(id + ".log");
@@ -111,8 +128,11 @@ public final class JobRunner implements AutoCloseable {
             if (console) in = new java.io.OutputStreamWriter(p.input(), StandardCharsets.UTF_8);
             else p.input().close(); // build jobs get no console input
             job = new Job(id, kind, logFile, Instant.now(), limit, p, in);
+            job.writable = List.copyOf(spec.readWrite());
+            job.diskLimitBytes = spec.limits().diskMb() * 1024L * 1024L;
             jobs.put(id, job);
-            Thread pump = new Thread(() -> pump(job), "vcc-workbench-" + id);
+            pruneJobLogs();
+        Thread pump = new Thread(() -> pump(job), "vcc-workbench-" + id);
             pump.setDaemon(true);
             pump.start();
         } catch (RuntimeException | Error | IOException e) {
@@ -208,6 +228,96 @@ public final class JobRunner implements AutoCloseable {
         }
     }
 
+    private long freeBytes() {
+        try {
+            return Files.getFileStore(jobsDir.getParent()).getUsableSpace();
+        } catch (IOException e) {
+            return Long.MAX_VALUE; // can't tell; the per-job limits still apply
+        }
+    }
+
+    /**
+     * Disk limits, checked by the helper every few seconds (Windows has no per-folder quota without admin rights):
+     * a job whose writable folders grow past its limit is stopped, and when the drive gets nearly full every job
+     * is stopped. A job can overshoot by what it writes between two checks.
+     */
+    void diskTick() {
+        try {
+            lowDisk = freeBytes() < MIN_FREE_BYTES;
+            if (lowDisk && jobs.values().stream().anyMatch(j -> j.state() == Job.State.RUNNING)) {
+                killAll(Job.State.DISK_LIMIT, "less than 2 GB free on the workspace drive");
+                return;
+            }
+            for (Job j : jobs.values()) {
+                if (j.state() != Job.State.RUNNING) continue;
+                long used = sizeUpTo(j.writable, j.diskLimitBytes + 1);
+                j.diskUsedBytes = used;
+                if (used > j.diskLimitBytes) {
+                    kill(j, Job.State.DISK_LIMIT);
+                    JsonObject d = new JsonObject();
+                    d.addProperty("id", j.id());
+                    d.addProperty("usedMb", used / (1024 * 1024));
+                    log.event("disk_limit", d);
+                }
+            }
+        } catch (RuntimeException e) {
+            System.err.println("[vcc-workbench] disk watcher: " + e);
+        }
+    }
+
+    /** Total size of the folders, without following links, stopping once it passes {@code stopAt}. */
+    static long sizeUpTo(List<Path> folders, long stopAt) {
+        long[] total = {0};
+        for (Path f : folders) {
+            if (total[0] > stopAt || !Files.isDirectory(f, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            try {
+                Files.walkFileTree(f, new java.nio.file.SimpleFileVisitor<>() {
+                    @Override public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes a) {
+                        total[0] += a.size();
+                        return total[0] > stopAt ? java.nio.file.FileVisitResult.TERMINATE : java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
+                    @Override public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException e) {
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+                });
+            } catch (IOException ignored) {
+                // count what was reachable
+            }
+        }
+        return total[0];
+    }
+
+    /** Keeps job logs bounded: at most MAX_JOB_LOGS files and MAX_JOB_LOGS_BYTES together, oldest deleted first. */
+    void pruneJobLogs() {
+        try {
+            if (!Files.isDirectory(jobsDir)) return;
+            List<Path> logs;
+            try (var s = Files.list(jobsDir)) {
+                logs = new java.util.ArrayList<>(s.filter(f -> f.getFileName().toString().endsWith(".log")).toList());
+            }
+            logs.sort(java.util.Comparator.comparing(f -> {
+                try {
+                    return Files.getLastModifiedTime(f).toMillis();
+                } catch (IOException e) {
+                    return 0L;
+                }
+            }));
+            long total = 0;
+            for (Path f : logs) total += Files.size(f);
+            int count = logs.size();
+            for (Path f : logs) {
+                if (count <= MAX_JOB_LOGS && total <= MAX_JOB_LOGS_BYTES) break;
+                long size = Files.size(f);
+                Files.deleteIfExists(f);
+                total -= size;
+                count--;
+            }
+        } catch (IOException e) {
+            System.err.println("[vcc-workbench] couldn't prune job logs: " + e.getMessage());
+        }
+    }
+
     public Optional<Job> get(String id) {
         return Optional.ofNullable(jobs.get(id));
     }
@@ -255,6 +365,7 @@ public final class JobRunner implements AutoCloseable {
 
     @Override public void close() {
         watcher.shutdownNow();
+        disk.shutdownNow();
         for (Job j : jobs.values()) if (j.state() == Job.State.RUNNING) kill(j, Job.State.STOPPED);
     }
 }
