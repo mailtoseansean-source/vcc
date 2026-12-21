@@ -26,7 +26,7 @@ public final class StopSwitch {
                 if (n.equals("stop") || n.startsWith("stop.")) return true;
             }
         } catch (IOException e) {
-            return false;
+            return true; // can't check for a stop file: act as if stopped (fails closed)
         }
         return false;
     }

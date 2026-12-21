@@ -42,4 +42,8 @@ public class StopSwitchTest {
         assertTrue(s.isOn());
         assertTrue(Files.readString(tmp.getRoot().toPath().resolve("STOP")).contains("runaway build"));
     }
+
+    @Test public void actsAsStoppedWhenItCantCheck() {
+        assertTrue(new StopSwitch(tmp.getRoot().toPath().resolve("missing-folder")).isOn());
+    }
 }

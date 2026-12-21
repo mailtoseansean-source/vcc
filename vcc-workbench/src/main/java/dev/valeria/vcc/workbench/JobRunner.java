@@ -262,9 +262,12 @@ public final class JobRunner implements AutoCloseable {
 
     private long freeBytes() {
         try {
-            return Files.getFileStore(jobsDir.getParent()).getUsableSpace();
+            Path p = jobsDir.toAbsolutePath();
+            while (p != null && !Files.exists(p)) p = p.getParent(); // the logs folder may not exist yet; its drive does
+            if (p == null) return 0;
+            return Files.getFileStore(p).getUsableSpace();
         } catch (IOException e) {
-            return Long.MAX_VALUE; // can't tell; the per-job limits still apply
+            return 0; // can't tell how much space is left: treat it as full, so no job starts or keeps running (fails closed)
         }
     }
 

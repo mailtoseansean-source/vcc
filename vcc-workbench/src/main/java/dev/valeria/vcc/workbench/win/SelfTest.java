@@ -151,10 +151,22 @@ final class SelfTest {
         }
     }
 
+    /** Runs reg.exe under the launch lock, so a sandbox launch can't inherit this process's handles meanwhile. */
+    private static void regRun(String regExe, String... args) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(regExe));
+        cmd.addAll(List.of(args));
+        synchronized (dev.valeria.vcc.workbench.sandbox.LaunchLock.LOCK) {
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            p.waitFor();
+        }
+    }
+
     private void registryCheck() {
         String key = "HKCU\\Software\\VccSelfTestCanary";
+        String regExe = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\reg.exe"; // full path: never a reg.exe from the current folder
         try {
-            new ProcessBuilder("reg", "add", key, "/v", "probe", "/d", "registry-canary-value", "/f").redirectErrorStream(true).start().waitFor();
+            regRun(regExe, "add", key, "/v", "probe", "/d", "registry-canary-value", "/f");
             String reg = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\reg.exe";
             String control = output(false, limits(), List.of(), "exec", reg, "query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "/v", "ProductName");
             record(control.contains("PROBE exec EXIT 0"), "control: reg.exe runs and reads a system key", control.lines().filter(s -> s.startsWith("PROBE")).findFirst().orElse(control.strip()));
@@ -165,7 +177,7 @@ final class SelfTest {
             record(false, "registry", e.getMessage());
         } finally {
             try {
-                new ProcessBuilder("reg", "delete", key, "/f").redirectErrorStream(true).start().waitFor();
+                regRun(regExe, "delete", key, "/f");
             } catch (Exception ignored) {
                 // best effort
             }
