@@ -53,6 +53,48 @@ final class Grants {
                 + " (icacls exit " + r.code + ": " + r.out.strip() + "), so nothing was started.");
     }
 
+    /**
+     * Java and Gradle look up every parent folder's exact name (toRealPath lists each parent), so each parent of a
+     * granted folder must be listable by the sandbox. This grants the shared "vccworkbenchparentlist" capability
+     * the right to list names (RD) and read attributes (RA) of that one folder only: not inherited, no file contents.
+     * Folders Sean doesn't own (C:\ and C:\Users) need this once from an admin terminal; until then nothing starts.
+     */
+    synchronized void ensureParents(String capSid, Path folder) throws WorkbenchException, IOException {
+        List<Path> missing = new ArrayList<>();
+        for (Path p = folder.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) {
+            String key = capSid + "|L|" + p.toString().toLowerCase(Locale.ROOT);
+            if (done.contains(key)) continue;
+            if (hasAce(p, capSid) || run(listCommand(systemRoot, capSid, p)).code == 0) {
+                done.add(key);
+                continue;
+            }
+            missing.add(p);
+        }
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, String.join("\n", done) + "\n", StandardCharsets.UTF_8);
+        if (!missing.isEmpty()) {
+            StringBuilder b = new StringBuilder("The sandbox needs to list folder names (not read files) in ").append(missing)
+                    .append(", and only an administrator can allow that for these Windows folders. Once, in an admin terminal:");
+            for (Path p : missing) b.append("\n  ").append(String.join(" ", adminCommand(capSid, p)));
+            b.append("\nNothing was started.");
+            throw new WorkbenchException(b.toString());
+        }
+    }
+
+    static List<String> listCommand(String systemRoot, String capSid, Path folder) {
+        return List.of(systemRoot + "\\System32\\icacls.exe", folder.toString(), "/grant", "*" + capSid + ":(RD,RA)", "/Q");
+    }
+
+    static List<String> adminCommand(String capSid, Path folder) {
+        String f = folder.toString();
+        return List.of("icacls", f.endsWith("\\") ? "\"" + f + "\\\"" : "\"" + f + "\"", "/grant", "*" + capSid + ":(RD,RA)");
+    }
+
+    private boolean hasAce(Path f, String sid) throws IOException {
+        Result r = run(List.of(systemRoot + "\\System32\\icacls.exe", f.toString()));
+        return r.code == 0 && r.out.toUpperCase(Locale.ROOT).contains(sid.toUpperCase(Locale.ROOT) + ":");
+    }
+
     private boolean everyAppContainerCanRead(Path f) throws IOException {
         Result r = run(List.of(systemRoot + "\\System32\\icacls.exe", f.toString()));
         if (r.code != 0) return false;

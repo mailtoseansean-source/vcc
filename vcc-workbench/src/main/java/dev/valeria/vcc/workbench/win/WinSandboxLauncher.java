@@ -32,6 +32,11 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  */
 public final class WinSandboxLauncher implements Launcher {
     private static final String INTERNET_CLIENT_SID = "S-1-15-3-1";
+    /** Custom capability every VCC sandbox has; it is granted only "list names" on the parents of granted folders. */
+    static final String PARENT_LIST_CAPABILITY = "vccworkbenchparentlist";
+    /** Tests only: extra capability SIDs to add (for example to try loopback rules). */
+    List<String> extraCapabilities = List.of();
+    private String parentListSid;
     private final Grants grants;
     private final String systemRoot;
 
@@ -60,6 +65,9 @@ public final class WinSandboxLauncher implements Launcher {
                 String sidString = sidString(a, st, sid);
                 for (Path p : spec.readWrite()) grants.ensure(sidString, p, true);
                 for (Path p : spec.readOnly()) grants.ensure(sidString, p, false);
+                String capSid = parentListSid();
+                for (Path p : spec.readWrite()) grants.ensureParents(capSid, p);
+                for (Path p : spec.readOnly()) grants.ensureParents(capSid, p);
                 return start(a, st, sid, spec, cmdline, block);
             } finally {
                 FreeSid.invoke(sid);
@@ -70,6 +78,28 @@ public final class WinSandboxLauncher implements Launcher {
             throw e;
         } catch (Throwable t) {
             throw new WorkbenchException("The sandbox couldn't be set up, so nothing was started: " + t);
+        }
+    }
+
+    /** SID string of the shared parent-listing capability. */
+    public synchronized String parentListSid() throws Throwable {
+        if (parentListSid != null) return parentListSid;
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment groups = a.allocate(ADDRESS), groupCount = a.allocate(JAVA_INT), caps = a.allocate(ADDRESS), capCount = a.allocate(JAVA_INT);
+            check(st, "DeriveCapabilitySidsFromName", (int) DeriveCapabilitySidsFromName.invoke(st, wstr(a, PARENT_LIST_CAPABILITY), groups, groupCount, caps, capCount));
+            MemorySegment capArr = caps.get(ADDRESS, 0).reinterpret(8L * Math.max(1, capCount.get(JAVA_INT, 0)));
+            MemorySegment grpArr = groups.get(ADDRESS, 0).reinterpret(8L * Math.max(1, groupCount.get(JAVA_INT, 0)));
+            try {
+                if (capCount.get(JAVA_INT, 0) < 1) throw new WinError("DeriveCapabilitySidsFromName returned no capability SID", 0);
+                parentListSid = sidString(a, st, capArr.get(ADDRESS, 0));
+                return parentListSid;
+            } finally {
+                for (int i = 0; i < capCount.get(JAVA_INT, 0); i++) LocalFree.invoke(st, capArr.get(ADDRESS, 8L * i));
+                for (int i = 0; i < groupCount.get(JAVA_INT, 0); i++) LocalFree.invoke(st, grpArr.get(ADDRESS, 8L * i));
+                LocalFree.invoke(st, caps.get(ADDRESS, 0));
+                LocalFree.invoke(st, groups.get(ADDRESS, 0));
+            }
         }
     }
 
@@ -127,19 +157,22 @@ public final class WinSandboxLauncher implements Launcher {
             int ignored = (int) InitializeProcThreadAttributeList.invoke(st, MemorySegment.NULL, 2, 0, size); // asks for the size
             MemorySegment attrs = a.allocate(size.get(JAVA_LONG, 0), 8);
             check(st, "InitializeProcThreadAttributeList", (int) InitializeProcThreadAttributeList.invoke(st, attrs, 2, 0, size));
-            MemorySegment netSid = MemorySegment.NULL;
+            List<MemorySegment> capSids = new ArrayList<>();
             try {
-                MemorySegment caps = MemorySegment.NULL;
-                int capCount = 0;
-                if (spec.network()) {
+                List<String> wanted = new ArrayList<>();
+                wanted.add(parentListSid());
+                if (spec.network()) wanted.add(INTERNET_CLIENT_SID);
+                wanted.addAll(extraCapabilities);
+                MemorySegment caps = a.allocate(SID_AND_ATTRIBUTES_SIZE * wanted.size(), 8);
+                for (int i = 0; i < wanted.size(); i++) {
                     MemorySegment p = a.allocate(ADDRESS);
-                    check(st, "ConvertStringSidToSidW", (int) ConvertStringSidToSidW.invoke(st, wstr(a, INTERNET_CLIENT_SID), p));
-                    netSid = p.get(ADDRESS, 0);
-                    caps = a.allocate(SID_AND_ATTRIBUTES_SIZE, 8);
-                    caps.set(ADDRESS, 0, netSid);
-                    caps.set(JAVA_INT, 8, SE_GROUP_ENABLED);
-                    capCount = 1;
+                    check(st, "ConvertStringSidToSidW", (int) ConvertStringSidToSidW.invoke(st, wstr(a, wanted.get(i)), p));
+                    MemorySegment capSid = p.get(ADDRESS, 0);
+                    capSids.add(capSid);
+                    caps.set(ADDRESS, SID_AND_ATTRIBUTES_SIZE * i, capSid);
+                    caps.set(JAVA_INT, SID_AND_ATTRIBUTES_SIZE * i + 8, SE_GROUP_ENABLED);
                 }
+                int capCount = wanted.size();
                 MemorySegment sc = a.allocate(SECURITY_CAPABILITIES_SIZE, 8);
                 sc.set(ADDRESS, 0, sid);
                 sc.set(ADDRESS, 8, caps);
@@ -184,7 +217,7 @@ public final class WinSandboxLauncher implements Launcher {
                     closeQuietly(thread);
                 }
                 started = true;
-                String enforced = "AppContainer " + spec.sandboxName() + " (files: only its granted folders; network: "
+                String enforced = "AppContainer " + spec.sandboxName() + " (files: only its granted folders, plus listing names in their parent folders; network: "
                         + (spec.network() ? "outbound internet" : "none") + "; registry: its own) + Job Object (memory "
                         + spec.limits().memoryMb() + " MB hard, CPU " + spec.limits().cpuPercent() + "% hard cap, max "
                         + spec.limits().maxProcesses() + " processes, no breakaway, kill on close)";
@@ -193,8 +226,8 @@ public final class WinSandboxLauncher implements Launcher {
                 return proc;
             } finally {
                 DeleteProcThreadAttributeList.invoke(st, attrs);
-                if (!isNull(netSid)) {
-                    MemorySegment ignored2 = (MemorySegment) LocalFree.invoke(st, netSid);
+                for (MemorySegment c : capSids) {
+                    MemorySegment ignored2 = (MemorySegment) LocalFree.invoke(st, c);
                 }
             }
         } finally {

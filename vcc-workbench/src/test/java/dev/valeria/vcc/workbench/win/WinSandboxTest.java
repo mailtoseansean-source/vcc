@@ -286,7 +286,23 @@ public class WinSandboxTest {
 
     // ---- loopback (information: decides whether Sean needs a one-time exemption) ----
 
-    @Test public void reportWhetherThisPcCanConnectIntoTheSandbox() throws Exception {
+    @Test public void reportWhetherThisPcCanConnectIntoTheSandbox() throws Throwable {
+        System.out.println("LOOPBACK plain: " + loopback());
+        String sid = sidOf("vcc.probe.a");
+        String cni = System.getenv().getOrDefault("SystemRoot", "C:\\Windows") + "\\System32\\CheckNetIsolation.exe";
+        Process p = new ProcessBuilder(cni, "LoopbackExempt", "-a", "-p=" + sid).redirectErrorStream(true).start();
+        System.out.println("LOOPBACK exempt add: " + new String(p.getInputStream().readAllBytes()).strip() + " exit " + p.waitFor());
+        try {
+            System.out.println("LOOPBACK with exemption: " + loopback());
+            launcher.extraCapabilities = List.of("S-1-15-3-3"); // privateNetworkClientServer
+            System.out.println("LOOPBACK with exemption + privateNetworkClientServer: " + loopback());
+        } finally {
+            launcher.extraCapabilities = List.of();
+            new ProcessBuilder(cni, "LoopbackExempt", "-d", "-p=" + sid).redirectErrorStream(true).start().waitFor();
+        }
+    }
+
+    private static String loopback() throws Exception {
         try (Proc p = start(false, new Limits(1024, 100, 8), List.of(), "listen")) {
             BufferedReader r = new BufferedReader(new InputStreamReader(p.output(), StandardCharsets.UTF_8));
             int port = -1;
@@ -296,7 +312,7 @@ public class WinSandboxTest {
                     break;
                 }
             }
-            assertTrue(port > 0);
+            if (port <= 0) return "probe didn't listen";
             String result;
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", port), 5000);
@@ -306,7 +322,7 @@ public class WinSandboxTest {
             }
             StringBuilder rest = new StringBuilder();
             for (String l; (l = r.readLine()) != null; ) rest.append(l).append(' ');
-            System.out.println("LOOPBACK INTO SANDBOX: " + result + " | probe says: " + rest);
+            return result + " | probe: " + rest.toString().strip();
         }
     }
 }
