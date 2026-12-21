@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 
 import static dev.valeria.vcc.workbench.win.Win32.*;
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /**
  * One permission entry on one folder, without touching anything underneath it: "the VCC sandbox capability may
@@ -65,10 +66,26 @@ final class ParentAcl {
         }
     }
 
+    /**
+     * Opens the folder itself, never what a junction or link points to (FILE_FLAG_OPEN_REPARSE_POINT), and refuses
+     * anything that isn't a plain folder. Every parent is opened this way in turn, so no step of the path can
+     * redirect a permission change, which matters most when this runs as administrator.
+     */
     private static MemorySegment open(Arena a, MemorySegment st, Path folder, int access) throws Throwable {
         MemorySegment h = (MemorySegment) CreateFileW.invoke(st, wstr(a, folder.toString()), access, FILE_SHARE_ALL, MemorySegment.NULL,
-                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, MemorySegment.NULL);
+                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, MemorySegment.NULL);
         if (h.address() == -1L || isNull(h)) throw fail("CreateFileW(" + folder + ")", lastError(st));
+        MemorySegment info = a.allocate(BY_HANDLE_FILE_INFORMATION_SIZE, 4);
+        if ((int) GetFileInformationByHandle.invoke(st, h, info) == 0) {
+            int err = lastError(st);
+            closeQuietly(h);
+            throw fail("GetFileInformationByHandle(" + folder + ")", err);
+        }
+        int attrs = info.get(JAVA_INT, 0);
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            closeQuietly(h);
+            throw new dev.valeria.vcc.workbench.WorkbenchException(folder + " is a junction, link or not a plain folder, so the helper won't read or change its permissions.");
+        }
         return h;
     }
 

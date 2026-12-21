@@ -79,8 +79,10 @@ public final class WinSandboxLauncher implements Launcher {
             String cmd = "\"" + java + "\" -jar \"" + jar + "\" --root \"" + ws + "\" --parent-list ";
             return "One-time admin step needed for " + missing + ": sandboxes may list folder names (not open files) there.\n"
                     + "  See exactly what changes (changes nothing): " + cmd + "plan\n"
-                    + "  Apply, in an administrator terminal: " + cmd + "grant\n"
-                    + "  Undo, in an administrator terminal: " + cmd + "revoke";
+                    + "  Apply (Claude gives you these steps one at a time; nothing runs as admin from your user folder):\n"
+                    + "    1. In an administrator terminal, copy the jar to C:\\Program Files\\VCC Workbench\\ (only admins can change files there).\n"
+                    + "    2. Check its SHA-256 matches the one from the release, then run from that copy: ... --parent-list grant --expect-sha256 <hash>\n"
+                    + "  Undo, in an administrator terminal, from the same copy: ... --parent-list revoke";
         } catch (Throwable t) {
             return "Couldn't check the parent folders: " + t.getMessage();
         }

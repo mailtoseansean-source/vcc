@@ -27,11 +27,46 @@ public final class ParentListSetup {
         return out;
     }
 
+    /** SHA-256 of the jar this code runs from, or "" when running from classes (tests). */
+    static String ownJarSha() throws Exception {
+        Path jar = ownJar();
+        return jar == null ? "" : dev.valeria.vcc.workbench.BuildFingerprint.sha256(java.nio.file.Files.readAllBytes(jar));
+    }
+
+    static Path ownJar() throws Exception {
+        Path jar = Path.of(ParentListSetup.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        return java.nio.file.Files.isRegularFile(jar) ? jar : null;
+    }
+
+    /**
+     * Before changing anything as administrator: the helper must run from a folder only administrators can change
+     * (under Program Files), and its jar must match the SHA-256 Sean was given. A jar in his user folder could have
+     * been swapped by any program he runs, and running that as administrator would hand it full control.
+     */
+    static void checkElevatedCopy(String expectSha) throws Exception {
+        Path jar = ownJar();
+        if (jar == null) throw new WorkbenchException("grant must run from the helper jar.");
+        String pf = System.getenv("ProgramFiles");
+        if (pf == null || !jar.toRealPath().startsWith(Path.of(pf).toRealPath())) {
+            throw new WorkbenchException("grant only runs from a copy of the helper under " + pf + " (only administrators can change files there). This one is at " + jar + ". Nothing was changed.");
+        }
+        String sha = ownJarSha();
+        if (expectSha == null || !sha.equalsIgnoreCase(expectSha.strip())) {
+            throw new WorkbenchException("The helper jar's SHA-256 is " + sha + ", which doesn't match --expect-sha256 " + expectSha + ". Nothing was changed.");
+        }
+    }
+
     public static String run(String mode, Path root, Path grantsFile, boolean elevated) throws Throwable {
+        return run(mode, root, grantsFile, elevated, null);
+    }
+
+    public static String run(String mode, Path root, Path grantsFile, boolean elevated, String expectSha) throws Throwable {
         WinSandboxLauncher l = new WinSandboxLauncher(grantsFile, root);
         String cap = l.parentListSid();
-        Path backups = grantsFile.getParent().resolve("acl-backup");
+        // As administrator, backups go next to the admin-only copy of the helper, where other programs can't change them.
+        Path backups = elevated && ownJar() != null ? ownJar().getParent().resolve("acl-backup") : grantsFile.getParent().resolve("acl-backup");
         StringBuilder b = new StringBuilder();
+        if (!ownJarSha().isEmpty()) b.append("Helper jar SHA-256: ").append(ownJarSha()).append("\n\n");
         switch (mode) {
             case "plan" -> {
                 b.append("Entry added to each folder below (this folder only, not inherited):\n  ").append(ParentAcl.ace(cap))
@@ -46,6 +81,7 @@ public final class ParentListSetup {
             }
             case "grant" -> {
                 if (!elevated) throw new WorkbenchException("grant needs an administrator terminal (it changes C:\\ and C:\\Users).");
+                checkElevatedCopy(expectSha);
                 for (Path p : parents(root)) {
                     boolean ok = ParentAcl.grant(p, cap, backups);
                     b.append(ok ? "OK   " : "FAIL ").append(p).append('\n');
@@ -53,6 +89,7 @@ public final class ParentListSetup {
                 b.append("Originals saved in ").append(backups).append('.');
             }
             case "revoke" -> {
+                if (elevated) checkElevatedCopy(expectSha); // an administrator run of a swapped jar is just as dangerous for undo
                 for (Path p : parents(root)) {
                     try {
                         ParentAcl.revoke(p, cap);

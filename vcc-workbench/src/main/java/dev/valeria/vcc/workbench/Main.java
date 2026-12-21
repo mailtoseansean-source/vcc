@@ -29,6 +29,7 @@ public final class Main {
         boolean anyParent = false;
         boolean unsandboxed = false;
         String parentList = null;
+        String expectSha = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--root" -> root = args[++i];
@@ -37,6 +38,7 @@ public final class Main {
                 case "--allow-unsandboxed" -> unsandboxed = true;
                 case "--parent-list" -> parentList = args[++i];
                 case "--revoke-sandbox-grants" -> parentList = "revoke-all";
+                case "--expect-sha256" -> expectSha = args[++i];
                 default -> fail("Unknown option " + args[i]);
             }
         }
@@ -44,8 +46,8 @@ public final class Main {
         if (parentList != null) {
             // A command Sean runs himself (grant needs an administrator terminal); not the MCP server.
             try {
-                Object report = Class.forName("dev.valeria.vcc.workbench.win.ParentListSetup").getMethod("run", String.class, Path.class, Path.class, boolean.class)
-                        .invoke(null, parentList, Path.of(root), approvalsFile().getParent().resolve("grants.txt"), StartupChecks.currentProcessElevated());
+                Object report = Class.forName("dev.valeria.vcc.workbench.win.ParentListSetup").getMethod("run", String.class, Path.class, Path.class, boolean.class, String.class)
+                        .invoke(null, parentList, Path.of(root), approvalsFile().getParent().resolve("grants.txt"), StartupChecks.currentProcessElevated(), expectSha);
                 out.println(report);
                 System.exit(0);
             } catch (java.lang.reflect.InvocationTargetException e) {
