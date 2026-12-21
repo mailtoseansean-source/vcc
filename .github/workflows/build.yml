@@ -37,12 +37,13 @@ jobs:
       - name: Write verification metadata
         shell: bash
         run: ./gradlew --write-verification-metadata sha256 build -x test --no-daemon
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: self-pin-${{ matrix.os }}
-          path: |
-            gradle/verification-metadata.xml
-            gradle-dist.sha256
+      - name: Print results (base64, between markers) for review
+        shell: bash
+        run: |
+          echo "=== SELFPIN-SHA $(cat gradle-dist.sha256) ==="
+          echo "=== SELFPIN-META-BEGIN ==="
+          gzip -9c gradle/verification-metadata.xml | base64 -w 76
+          echo "=== SELFPIN-META-END ==="
 
   # The Windows sandbox (AppContainer + Job Object) can only be tested on Windows: harmless simulated
   # violations, then a real Gradle build and a real Paper server inside the sandbox.
