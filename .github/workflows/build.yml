@@ -132,4 +132,7 @@ jobs:
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" "$JAR" "$WB" --prerelease --target "$GITHUB_SHA" \
             --title "Branch build ${SHORT} (${GITHUB_REF_NAME})" \
-            --notes "Development build of ${GITHUB_REF_NAME} at ${SHORT}. Not a stable build: the stable jar stays on the dev release."
+            --notes "Development build of ${GITHUB_REF_NAME} at ${SHORT}. Not a stable build: the stable jar stays on the dev release.
+
+          SHA-256 of $(basename "$WB"): $(sha256sum "$WB" | cut -d' ' -f1)
+          SHA-256 of $(basename "$JAR"): $(sha256sum "$JAR" | cut -d' ' -f1)"
