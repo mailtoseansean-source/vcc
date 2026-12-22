@@ -84,3 +84,4 @@ entries that say the same thing into one rule and drop ones a later fix made obs
 - Excluding every folder called "build" loses Java packages named build. Only exclude it directly inside a Gradle module.
 - 2026-12-21. Java reserves 1/64 of the PC's RAM at start (512 MB on Sean's 32 GB). Give every probe or small-limit JVM an -Xms.
 - 2026-12-21. Gradle 9's wrapper deletes its zip after unpacking. The helper keeps a checked copy in VCC\downloads\gradle and supplies it before each build. Test sequences (pin, offline, offline again), not only the first run.
+- 2026-12-21. Gradle doesn't track values given to `expand`: changing only the version left the old plugin.yml in the jar. Declare `inputs.property 'version', ...` in processResources.

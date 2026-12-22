@@ -23,5 +23,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 processResources {
-    filesMatching('plugin.yml') { expand(version: project.version) }
+    def pluginVersion = project.version.toString()
+    inputs.property 'version', pluginVersion // rebuild plugin.yml when only the version changes
+    filesMatching('plugin.yml') { expand(version: pluginVersion) }
 }
