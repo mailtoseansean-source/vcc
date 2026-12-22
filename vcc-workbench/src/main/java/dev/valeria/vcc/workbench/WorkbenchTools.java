@@ -660,10 +660,45 @@ public final class WorkbenchTools {
             backup("test-servers/" + name, "install");
             Files.createDirectories(target.getParent());
             dev.valeria.vcc.workbench.sandbox.SafeFiles.copy(jar, ws.root(), target);
-            return ToolResult.text("Copied to " + target + ".");
+            List<String> old = removeOldVersions(target);
+            return ToolResult.text("Copied to " + target + "." + (old.isEmpty() ? "" : " Replaced the older " + String.join(", ", old) + " (still in the backup made just now)."));
         } catch (WorkbenchException | IOException e) {
             return refuse("server_install", a, e.getMessage());
         }
+    }
+
+    /** Removes other jars of the plugin just installed (an older version has another file name), so the server never has two. */
+    private static List<String> removeOldVersions(Path installed) throws IOException {
+        String name = pluginName(installed);
+        List<String> removed = new ArrayList<>();
+        if (name == null) return removed;
+        List<Path> jars;
+        try (var s = Files.list(installed.getParent())) {
+            jars = s.filter(p -> p.getFileName().toString().endsWith(".jar") && Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)).sorted().toList();
+        }
+        for (Path p : jars) {
+            if (p.getFileName().toString().equalsIgnoreCase(installed.getFileName().toString()) || !name.equalsIgnoreCase(pluginName(p))) continue;
+            Files.delete(p);
+            removed.add(p.getFileName().toString());
+        }
+        return removed;
+    }
+
+    /** The name in a plugin jar's plugin.yml or paper-plugin.yml, or null. Reads at most 64 KB of it. */
+    private static String pluginName(Path jar) {
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar.toFile())) {
+            for (String yml : List.of("paper-plugin.yml", "plugin.yml")) {
+                java.util.zip.ZipEntry e = z.getEntry(yml);
+                if (e == null) continue;
+                try (var in = z.getInputStream(e)) {
+                    var m = java.util.regex.Pattern.compile("(?m)^name:\\s*['\"]?([A-Za-z0-9_.-]+)").matcher(new String(in.readNBytes(65536), java.nio.charset.StandardCharsets.UTF_8));
+                    if (m.find()) return m.group(1);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            return null; // not a readable jar: leave it alone
+        }
+        return null;
     }
 
     private ToolResult serverStart(JsonObject a) throws Exception {

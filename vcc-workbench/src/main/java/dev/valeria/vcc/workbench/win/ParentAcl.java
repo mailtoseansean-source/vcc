@@ -48,15 +48,32 @@ final class ParentAcl {
         }
     }
 
+    /** Owner and DACL of a file or folder, for {@link dev.valeria.vcc.workbench.sandbox.AdminOnly}. */
+    static String readWithOwner(Path fileOrFolder) throws Throwable {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment h = open(a, st, fileOrFolder, READ_CONTROL, true);
+            try {
+                return readH(a, st, h, fileOrFolder, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION);
+            } finally {
+                closeQuietly(h);
+            }
+        }
+    }
+
     private static String readH(Arena a, MemorySegment st, MemorySegment h, Path folder) throws Throwable {
+        return readH(a, st, h, folder, DACL_SECURITY_INFORMATION);
+    }
+
+    private static String readH(Arena a, MemorySegment st, MemorySegment h, Path folder, int what) throws Throwable {
         MemorySegment psd = a.allocate(ADDRESS);
-        int err = (int) GetSecurityInfo.invoke(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, MemorySegment.NULL, MemorySegment.NULL,
+        int err = (int) GetSecurityInfo.invoke(h, SE_FILE_OBJECT, what, MemorySegment.NULL, MemorySegment.NULL,
                 MemorySegment.NULL, MemorySegment.NULL, psd);
         if (err != 0) throw fail("GetSecurityInfo(" + folder + ")", err);
         MemorySegment sd = psd.get(ADDRESS, 0);
         try {
             MemorySegment str = a.allocate(ADDRESS);
-            if ((int) ConvertSecurityDescriptorToStringSecurityDescriptorW.invoke(st, sd, 1, DACL_SECURITY_INFORMATION, str, MemorySegment.NULL) == 0) {
+            if ((int) ConvertSecurityDescriptorToStringSecurityDescriptorW.invoke(st, sd, 1, what, str, MemorySegment.NULL) == 0) {
                 throw fail("ConvertSecurityDescriptorToStringSecurityDescriptorW", lastError(st));
             }
             MemorySegment s = str.get(ADDRESS, 0);
@@ -76,6 +93,10 @@ final class ParentAcl {
      * redirect a permission change, which matters most when this runs as administrator.
      */
     private static MemorySegment open(Arena a, MemorySegment st, Path folder, int access) throws Throwable {
+        return open(a, st, folder, access, false);
+    }
+
+    private static MemorySegment open(Arena a, MemorySegment st, Path folder, int access, boolean fileToo) throws Throwable {
         MemorySegment h = (MemorySegment) CreateFileW.invoke(st, wstr(a, folder.toString()), access, FILE_SHARE_ALL, MemorySegment.NULL,
                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, MemorySegment.NULL);
         if (h.address() == -1L || isNull(h)) throw fail("CreateFileW(" + folder + ")", lastError(st));
@@ -86,7 +107,7 @@ final class ParentAcl {
             throw fail("GetFileInformationByHandle(" + folder + ")", err);
         }
         int attrs = info.get(JAVA_INT, 0);
-        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !fileToo && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
             closeQuietly(h);
             throw new dev.valeria.vcc.workbench.WorkbenchException(folder + " is a junction, link or not a plain folder, so the helper won't read or change its permissions.");
         }
@@ -273,6 +294,30 @@ final class ParentAcl {
                 closeQuietly(h);
             }
         }
+    }
+
+    /** A saved permissions file and the text in it. */
+    record Saved(Path file, String sddl) {}
+
+    /** The newest saved permissions of this folder from before our entry was added, or null. */
+    static Saved original(Path folder, String capSid, Path backupDir) throws java.io.IOException {
+        if (!Files.isDirectory(backupDir)) return null;
+        Pattern name = Pattern.compile(Pattern.quote(backupName(folder)) + "\\.(\\d+)\\.[0-9a-f]+\\.sddl");
+        Saved best = null;
+        long newest = -1;
+        List<Path> files;
+        try (var s = Files.list(backupDir)) {
+            files = s.toList();
+        }
+        for (Path f : files) {
+            Matcher m = name.matcher(f.getFileName().toString());
+            if (!m.matches() || Long.parseLong(m.group(1)) <= newest) continue;
+            List<String> lines = Files.readAllLines(f, StandardCharsets.UTF_8);
+            if (lines.size() < 2 || !lines.get(0).equalsIgnoreCase(folder.toString()) || has(lines.get(1), capSid)) continue;
+            newest = Long.parseLong(m.group(1));
+            best = new Saved(f, lines.get(1));
+        }
+        return best;
     }
 
     static String backupName(Path folder) {

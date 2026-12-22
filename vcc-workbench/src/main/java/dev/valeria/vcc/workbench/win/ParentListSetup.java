@@ -48,7 +48,91 @@ public final class ParentListSetup {
         if (jar == null) throw new WorkbenchException("This must run from the helper jar.");
         String why = elevatedProblem(jar.toRealPath(), Path.of(System.getProperty("java.home")).toRealPath(), programFiles().toRealPath(), System.getenv(),
                 java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments(), ownJarSha(), expectSha);
+        if (why == null) why = copyProblem(jar.toRealPath());
         if (why != null) throw new WorkbenchException(why + " Nothing was changed.");
+    }
+
+    /** Why an ordinary program could change this copy of the helper (the jar or its folder), or null. */
+    static String copyProblem(Path jar) throws Exception {
+        for (Path p : List.of(jar.getParent(), jar)) {
+            String why;
+            try {
+                why = dev.valeria.vcc.workbench.sandbox.AdminOnly.problem(ParentAcl.readWithOwner(p));
+            } catch (Throwable t) {
+                why = "its permissions couldn't be read: " + t.getMessage();
+            }
+            if (why != null) return p + " isn't protected: " + why + ".";
+        }
+        return null;
+    }
+
+    /**
+     * Adds the entry to every folder, or to none: if one fails, the entries added by this run are taken out again.
+     * Folders that already had it keep it.
+     */
+    static String grantAll(List<Path> folders, String cap, Path backups) throws WorkbenchException {
+        StringBuilder b = new StringBuilder();
+        List<Path> changed = new ArrayList<>();
+        for (Path p : folders) {
+            try {
+                if (ParentAcl.has(ParentAcl.read(p), cap)) {
+                    b.append("OK   ").append(p).append(" (already had it)\n");
+                    continue;
+                }
+                changed.add(p);
+                if (!ParentAcl.grant(p, cap, backups)) throw new WorkbenchException("Windows doesn't let this account change it");
+                b.append("OK   ").append(p).append('\n');
+            } catch (Throwable t) {
+                b.append("FAIL ").append(p).append(": ").append(t.getMessage()).append("\nStopped. Taking out what this run added:\n");
+                boolean clean = true;
+                for (Path c : changed.reversed()) {
+                    try {
+                        if (!ParentAcl.has(ParentAcl.read(c), cap)) continue;
+                        ParentAcl.revoke(c, cap, backups);
+                        b.append("  removed ").append(c).append('\n');
+                    } catch (Throwable u) {
+                        clean = false;
+                        b.append("  COULDN'T REMOVE ").append(c).append(": ").append(u.getMessage()).append('\n');
+                    }
+                }
+                b.append(clean ? "Nothing from this run is left. Sandboxed builds and servers stay refused." : "Run the undo command, then the plan command to see what is left.");
+                throw new WorkbenchException(b.toString());
+            }
+        }
+        return b.toString();
+    }
+
+    /**
+     * Takes the entry out of every folder, then compares each folder with the permissions saved before the entry was
+     * added. A difference is reported, never overwritten: something else (Windows Update, Sean) changed it since.
+     */
+    static String revokeAll(List<Path> folders, String cap, Path backups) throws WorkbenchException {
+        StringBuilder b = new StringBuilder();
+        boolean ok = true;
+        for (Path p : folders) {
+            try {
+                ParentAcl.Saved was = ParentAcl.original(p, cap, backups);
+                boolean had = ParentAcl.has(ParentAcl.read(p), cap);
+                ParentAcl.revoke(p, cap, backups);
+                String now = ParentAcl.read(p);
+                b.append(had ? "removed      " : "wasn't there ").append(p);
+                if (was == null) {
+                    ok &= !had;
+                    b.append(": no permissions from before the change are saved in ").append(backups).append(", so there is nothing to compare with\n");
+                } else if (now.equalsIgnoreCase(was.sddl())) {
+                    b.append(": matches the original saved in ").append(was.file().getFileName()).append('\n');
+                } else {
+                    ok = false;
+                    b.append(": the VCC entry is gone, but the rest DIFFERS from the original saved in ").append(was.file().getFileName())
+                            .append(". Something else changed it since, so it was left alone.\n  original: ").append(was.sddl()).append("\n  now:      ").append(now).append('\n');
+                }
+            } catch (Throwable t) {
+                ok = false;
+                b.append("COULDN'T REMOVE ").append(p).append(": ").append(t.getMessage()).append('\n');
+            }
+        }
+        if (!ok) throw new WorkbenchException(b.append("Undo is not fully confirmed: see the lines above.").toString());
+        return b.append("Undo confirmed.").toString();
     }
 
     /** Program Files as Windows itself reports it (an environment variable could be changed). */
@@ -112,7 +196,12 @@ public final class ParentListSetup {
                 + "    2. certutil -hashfile \"" + copy + "\" SHA256      (compare with the checksum you were given, not with this text)\n"
                 + "    3. " + command(root, copy, "grant") + "\n"
                 + "  Undo, in PowerShell opened as administrator:\n    " + command(root, copy, "revoke") + "\n"
-                + "  If either stops partway, run the first command again to see where things stand.";
+                + "  Apply changes every folder or none. Undo compares each folder with the permissions saved before the change.";
+    }
+
+    /** What Main calls: asks Windows whether this is an administrator run, does the one thing, and returns its report. */
+    public static String runCommand(String mode, Path root, Path grantsFile, String expectSha) throws Throwable {
+        return run(mode, root, grantsFile, Win32.elevated(), expectSha);
     }
 
     public static String run(String mode, Path root, Path grantsFile, boolean elevated) throws Throwable {
@@ -141,34 +230,12 @@ public final class ParentListSetup {
             case "grant" -> {
                 if (!elevated) throw new WorkbenchException("grant needs an administrator terminal (it changes C:\\ and C:\\Users).");
                 checkElevatedCopy(expectSha);
-                boolean all = true;
-                for (Path p : parents(root)) {
-                    boolean ok;
-                    try {
-                        ok = ParentAcl.grant(p, cap, backups);
-                    } catch (Throwable t) {
-                        ok = false;
-                        b.append(t.getMessage()).append('\n');
-                    }
-                    all &= ok;
-                    b.append(ok ? "OK   " : "FAIL ").append(p).append('\n');
-                }
+                b.append(grantAll(parents(root), cap, backups));
                 b.append("Originals saved in ").append(backups).append('.');
-                if (!all) throw new WorkbenchException(b.toString());
             }
             case "revoke" -> {
                 if (elevated) checkElevatedCopy(expectSha); // an administrator run of a swapped jar is just as dangerous for undo
-                boolean all = true;
-                for (Path p : parents(root)) {
-                    try {
-                        ParentAcl.revoke(p, cap, backups);
-                        b.append("removed ").append(p).append('\n');
-                    } catch (Throwable t) {
-                        all = false;
-                        b.append("couldn't remove ").append(p).append(" (").append(t.getMessage()).append(")").append(elevated ? "" : "; C:\\ and C:\\Users need an administrator terminal").append('\n');
-                    }
-                }
-                if (!all) throw new WorkbenchException(b.toString());
+                b.append(revokeAll(parents(root), cap, backups));
             }
             case "revoke-all" -> {
                 // Its list of folders is a file any program running as Sean can edit, so never act on it as administrator.

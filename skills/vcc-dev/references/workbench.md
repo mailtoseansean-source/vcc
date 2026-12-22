@@ -8,12 +8,12 @@ Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. S
 |---|---|---|
 | 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
 | 0.3.0 | HELD | Fourth review found bugs. The jar is in Sean's `.vcc` but must not be used |
-| 0.3.2 (stage 3 sandbox) | branch `dev/workbench-stage3` | Sandbox frozen; backups, restore and clean builds added. Needs Sean's approval before copying to his PC (2026-12-22). Ready for normal use when `docs/ACCEPTANCE.md` passes there |
+| 0.3.3 (stage 3 sandbox) | branch `dev/workbench-stage3` | Sandbox frozen; backups, restore and clean builds added. Needs Sean's approval before copying to his PC (2026-12-22). Ready for normal use when `docs/ACCEPTANCE.md` passes there |
 
 Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
 tested protections, not proof of complete security.
 
-## Tools (0.3.2)
+## Tools (0.3.3)
 
 `workbench_status`, `workspace_init`, `java_info`, `gradle_pin`, `gradle_run`, `job_status`, `job_cancel`,
 `emergency_stop`, `sandbox_selftest`, `paper_download`, `server_create`, `server_accept_eula`, `server_install`,
@@ -44,7 +44,7 @@ tested protections, not proof of complete security.
 1. `paper_download` (ask Sean in chat first: file, source, size), `server_create`, `server_accept_eula` (ask first).
 2. First start `server_start {name, internet:true}` (downloads Mojang's server file; Sean allows; online-mode on).
    Later starts offline (online-mode off).
-3. `server_install` a jar from `builds/`, `server_start`, `server_command`, `server_log`, `server_stop`.
+3. `server_install` a jar from `builds/` (it removes older jars of the same plugin), `server_start`, `server_command`, `server_log`, `server_stop`.
 4. Sean joins at `localhost:25565` (relay; Paper itself listens on 127.0.0.1:25566 inside the sandbox).
 
 **Backups**
@@ -57,20 +57,22 @@ tested protections, not proof of complete security.
 - `gradle_run {clean:true, internet:true}` when old build state is broken or not trusted.
 - Numbers live in `VCC\workbench.properties` (restart Claude after a change).
 
-## What is enforced (0.3.2)
+## What is enforced (0.3.3)
 
 Windows enforces: AppContainer per project/server (only its folders; no HKCU; network only when allowed), Job Object
 (memory, CPU, process count, no breakaway, kill on stop/close/helper crash), private desktop (no screen capture,
 clipboard or other windows), clean environment. The helper checks: Allow windows, approval binding, disk limits
 (every 20 s), log caps, server.properties, link-safe file access. Details: `docs/superpowers/specs/2026-12-21-workbench-security-audit.md`.
 
-## One-time setup on Sean's PC (0.3.2)
+## One-time setup on Sean's PC (0.3.3)
 
 - Helper runs on Java 25 (Adoptium 25 is installed); builds and servers stay on Java 21.
 - C:\, C:\Users and C:\Users\mailt need one list-only entry each (the helper never changes them by itself) for the sandbox capability, from an admin terminal. The admin
   command only runs from a copy under Program Files whose SHA-256 matches the one from CI:
-  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.2.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
+  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.3.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
   `plan` (no admin, PowerShell line starts with &, changes nothing) shows before/after; `revoke` undoes it.
+  grant changes all three folders or none, refuses if anyone but administrators can change the jar or its folder, and
+  exits. revoke compares each folder with the permissions saved before the grant and exits with an error if they differ.
   Always show Sean `plan` output and the revoke command before asking. Never run it for him.
 - The admin command also needs Java under Program Files and a terminal without JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
   _JAVA_OPTIONS or CLASSPATH set.

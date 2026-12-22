@@ -1,4 +1,4 @@
-# VCC workbench: security audit (stage 3; 0.3.0 was held back by the fourth review, 0.3.2 is the candidate)
+# VCC workbench: security audit (stage 3; 0.3.0 was held back by the fourth review, 0.3.3 is the candidate)
 
 Scope: the unsandboxed helper (`vcc-workbench.jar`, Java 25, Sean's account) as the boundary between Claude, the sandboxed jobs and Sean's PC. Passing tests mean the tested protections were enforced in those tests, on that machine. They don't prove complete security. Nothing here counts as verified on Sean's PC until `sandbox_selftest` passes there.
 
@@ -52,6 +52,7 @@ Residual risks:
 
 - From inside the sandbox (probes on the CI runner): making a junction to the home folder is refused, or if made, reading through it is denied; hard links to Sean's files are refused; symlinks need a privilege the sandbox lacks.
 - From the helper: reads and writes of single files in sandbox-writable folders check each folder on the path and open the file NOFOLLOW_LINKS. Folder walks (disk count, Gradle cleanup) never enter a link or junction; cleanup deletes the link itself. The build fingerprint refuses the build if a link or junction could hide build code.
+- The administrator command (0.3.3) finds out whether it is elevated from its own token instead of starting whoami, checks owner and permissions of its jar and folder, changes all three folders or none, and compares the undo with the saved originals. CI runs the exact commands in Windows PowerShell (`scripts/admin-step-test.ps1`).
 - Folder grants check that the folder, and every folder above it inside VCC, is real, then run icacls, which would follow a junction swapped in after that check.
 - Parent-folder entries (ParentAcl) use one handle for read, change, check and undo, refuse junctions, and ask Windows for the handle's real path, so a swapped folder higher up is caught.
 - The path checks above are check-then-use, so on their own they could be raced by code that can write in that folder. The defence is that no such code runs: the helper reads, writes, grants or cleans a project's or server's folders only while that sandbox is reserved and has no process. Builds hold it from before the first check until the launch, and outputs are copied before it is released. `server_install`, the EULA step and `server_start` need a stopped server. The join relay, which does start beside a running server, creates and grants nothing in the server's folders.

@@ -70,7 +70,7 @@ final class Win32 {
     static final int JOB_OBJECT_UILIMIT_ALL = 0xFF;
 
     static final int TOKEN_QUERY = 0x0008;
-    static final int TokenIsAppContainer = 29, TokenCapabilities = 30, TokenAppContainerSid = 31;
+    static final int TokenElevation = 20, TokenIsAppContainer = 29, TokenCapabilities = 30, TokenAppContainerSid = 31;
 
     // ---- struct sizes and offsets (x64) ----
     static final long SECURITY_ATTRIBUTES_SIZE = 24;     // nLength@0, lpSecurityDescriptor@8, bInheritHandle@16
@@ -143,6 +143,23 @@ final class Win32 {
         }
     }
 
+    /** Whether this process runs as administrator, from its own token (no other program is started to find out). */
+    static boolean elevated() throws Throwable {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment st = a.allocate(CAPTURE);
+            MemorySegment ph = a.allocate(ADDRESS), out = a.allocate(JAVA_INT), len = a.allocate(JAVA_INT);
+            MemorySegment self = MemorySegment.ofAddress(-1L); // GetCurrentProcess()
+            if ((int) OpenProcessToken.invoke(st, self, TOKEN_QUERY, ph) == 0) throw new WinError("OpenProcessToken failed", lastError(st));
+            MemorySegment token = ph.get(ADDRESS, 0);
+            try {
+                if ((int) GetTokenInformation.invoke(st, token, TokenElevation, out, 4, len) == 0) throw new WinError("GetTokenInformation(TokenElevation) failed", lastError(st));
+                return out.get(JAVA_INT, 0) != 0;
+            } finally {
+                closeQuietly(token);
+            }
+        }
+    }
+
     static final MethodHandle GetFinalPathNameByHandleW = k32("GetFinalPathNameByHandleW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
     static final MethodHandle GetFileInformationByHandle = k32("GetFileInformationByHandle", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final int FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
@@ -157,7 +174,7 @@ final class Win32 {
     static final int PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000, UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000;
     static final MethodHandle SetKernelObjectSecurity = adv("SetKernelObjectSecurity", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
     static final int READ_CONTROL = 0x00020000, WRITE_DAC = 0x00040000, FILE_SHARE_ALL = 0x7, OPEN_EXISTING = 3,
-            FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, SE_FILE_OBJECT = 1, DACL_SECURITY_INFORMATION = 0x4;
+            FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, SE_FILE_OBJECT = 1, DACL_SECURITY_INFORMATION = 0x4, OWNER_SECURITY_INFORMATION = 0x1;
     static final MethodHandle DefineDosDeviceW = k32("DefineDosDeviceW", FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle QueryDosDeviceW = k32("QueryDosDeviceW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
     static final MethodHandle OpenProcessToken = adv("OpenProcessToken", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));

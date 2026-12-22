@@ -646,6 +646,55 @@ public class WinSandboxTest {
         assertNotNull(ParentListSetup.elevatedProblem(jar, java, pf, Map.of(), List.of(), sha, null));
     }
 
+    /** One folder fails: the ones already changed go back, and one that had the entry before keeps it. */
+    @Test public void aGrantThatFailsPartwayLeavesNothingBehind() throws Throwable {
+        String cap = new WinSandboxLauncher(base.resolve("pf.txt"), ws, "vccpartialtest").parentListSid();
+        Path had = Files.createDirectories(base.resolve("pf-had")), fresh = Files.createDirectories(base.resolve("pf-fresh")), b = base.resolve("pf-backup");
+        assertTrue(ParentAcl.grant(had, cap, b));
+        String hadBefore = ParentAcl.read(had), freshBefore = ParentAcl.read(fresh);
+        try {
+            ParentListSetup.grantAll(List.of(had, fresh, base.resolve("pf-missing")), cap, b);
+            fail("a missing folder must fail");
+        } catch (dev.valeria.vcc.workbench.WorkbenchException e) {
+            System.out.println("PARTIAL GRANT:\n" + e.getMessage());
+            assertTrue(e.getMessage(), e.getMessage().contains("removed " + fresh) && e.getMessage().contains("Nothing from this run is left"));
+        }
+        assertEquals(freshBefore, ParentAcl.read(fresh));
+        assertEquals(hadBefore, ParentAcl.read(had));
+    }
+
+    @Test public void undoIsComparedWithTheSavedOriginal() throws Throwable {
+        String cap = new WinSandboxLauncher(base.resolve("un.txt"), ws, "vccundotest").parentListSid();
+        Path f = Files.createDirectories(base.resolve("un-folder")), b = base.resolve("un-backup");
+        String original = ParentAcl.read(f);
+        ParentListSetup.grantAll(List.of(f), cap, b);
+        assertEquals(original, ParentAcl.original(f, cap, b).sddl());
+        String out = ParentListSetup.revokeAll(List.of(f), cap, b);
+        assertTrue(out, out.contains("matches the original") && out.contains("Undo confirmed"));
+        assertEquals(original, ParentAcl.read(f));
+        assertTrue("undo twice is harmless", ParentListSetup.revokeAll(List.of(f), cap, b).contains("wasn't there"));
+
+        ParentListSetup.grantAll(List.of(f), cap, b);
+        assertEquals(0, new ProcessBuilder("icacls", f.toString(), "/grant", "*S-1-5-7:(RX)").start().waitFor()); // someone else's change
+        try {
+            ParentListSetup.revokeAll(List.of(f), cap, b);
+            fail("a difference must be reported");
+        } catch (dev.valeria.vcc.workbench.WorkbenchException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("DIFFERS"));
+        }
+        assertFalse(ParentAcl.has(ParentAcl.read(f), cap));
+        assertNotEquals("the other change stays", original, ParentAcl.read(f));
+
+        ParentAcl.grant(f, cap, base.resolve("un-other"));
+        try {
+            ParentListSetup.revokeAll(List.of(f), cap, base.resolve("un-empty"));
+            fail("nothing to compare with must be reported");
+        } catch (dev.valeria.vcc.workbench.WorkbenchException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("nothing to compare with"));
+        }
+        assertFalse(ParentAcl.has(ParentAcl.read(f), cap));
+    }
+
     @Test public void windowsItselfSaysWhereProgramFilesIs() throws Exception {
         assertTrue(Files.isDirectory(ParentListSetup.programFiles()));
         assertEquals(Path.of(System.getenv("ProgramFiles")), ParentListSetup.programFiles());

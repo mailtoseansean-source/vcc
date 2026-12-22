@@ -338,6 +338,34 @@ public class WorkbenchToolsTest {
         assertFalse(call("server_install", install).startsWith("ERROR"));
     }
 
+    private static void pluginJar(Path file, String yml, String name) throws Exception {
+        Files.createDirectories(file.getParent());
+        try (var z = new java.util.zip.ZipOutputStream(Files.newOutputStream(file))) {
+            z.putNextEntry(new java.util.zip.ZipEntry(yml));
+            z.write(("main: a.B\nname: '" + name + "'\nversion: 1\n").getBytes());
+            z.closeEntry();
+        }
+    }
+
+    /** A rebuilt plugin with a new version number has a new file name; the server must not end up with both. */
+    @Test public void reinstallingANewVersionReplacesTheOldOne() throws Exception {
+        readyServer();
+        Path plugins = root.resolve("test-servers/test1/plugins");
+        pluginJar(root.resolve("builds/hello/a/hello-1.0.0.jar"), "plugin.yml", "VccHello");
+        pluginJar(root.resolve("builds/hello/b/hello-1.1.0.jar"), "paper-plugin.yml", "VccHello");
+        pluginJar(plugins.resolve("other-2.0.jar"), "plugin.yml", "Other");
+        Files.writeString(plugins.resolve("broken.jar"), "not a zip");
+        Files.createDirectories(plugins.resolve("VccHello"));
+        Files.writeString(plugins.resolve("VccHello/config.yml"), "kept: true");
+        assertFalse(call("server_install", "{\"name\":\"test1\",\"build\":\"hello/a/hello-1.0.0.jar\"}").startsWith("ERROR"));
+        String out = call("server_install", "{\"name\":\"test1\",\"build\":\"hello/b/hello-1.1.0.jar\"}");
+        assertTrue(out, out.contains("hello-1.0.0.jar"));
+        assertFalse(Files.exists(plugins.resolve("hello-1.0.0.jar")));
+        for (String keep : List.of("hello-1.1.0.jar", "other-2.0.jar", "broken.jar", "VccHello/config.yml")) assertTrue(keep, Files.exists(plugins.resolve(keep)));
+        assertFalse(call("server_install", "{\"name\":\"test1\",\"build\":\"hello/b/hello-1.1.0.jar\"}").startsWith("ERROR"));
+        assertTrue("the same version again stays installed", Files.exists(plugins.resolve("hello-1.1.0.jar")));
+    }
+
     private List<String> reasons(String target) throws Exception {
         return backups.list().stream().filter(e -> e.target().equals(target)).map(Backups.Entry::reason).toList();
     }

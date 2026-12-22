@@ -59,6 +59,14 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+      - name: The administrator commands, exactly as given to Sean
+        shell: powershell
+        run: |
+          .\gradlew.bat :vcc-workbench:jar --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $jar = (Get-ChildItem vcc-workbench\build\libs\vcc-workbench-*.jar | Select-Object -First 1).FullName
+          .\scripts\admin-step-test.ps1 -Jar $jar -Jdk $env:JAVA_HOME
+          exit $LASTEXITCODE
       - name: Sandbox probes and end-to-end runs
         shell: cmd
         run: gradlew.bat :vcc-workbench:test -PwinOnly --no-daemon
