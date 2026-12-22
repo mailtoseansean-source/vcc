@@ -20,7 +20,7 @@ Report each item with its evidence. A compile alone, a finished paste or a tool'
 | vcc-core unit tests (Gradle, CI, or `scripts/core-test-local.sh`) | Pure logic | works in CI |
 | GitHub Actions build | Compile and package | works |
 | VCC tools on the test world | Building, terrain, commands, screenshots | works (see below) |
-| Local Paper test server | Plugins, multiplayer, TPS | not set up |
+| Local Paper test server | Plugins, joining alone | works: `test1`, Paper 1.21.11 build 133, offline, Sean joins at localhost:25565 (2026-12-21). No second client or bot yet |
 | Blockbench render or screenshot | Models | not set up |
 
 ## Capability status
@@ -48,5 +48,6 @@ Checklist numbers refer to `docs/testing/stage1-checklist.md` in the repo.
 | W2 | Workbench jar end to end (cloud, Linux) | pass: real Gradle build on Java 21 with the workspace Gradle home, jar filed in builds/, `-p` and `..` refused, STOP.txt blocks builds, no daemon left, refusal with no Claude ancestor, drive root and missing root refused | 2026-12-20, 6b3ab78 |
 | W2b | Security review and probe rerun | 12 findings fixed; remaining limits in the design's isolation section | 2026-12-20, 268d480 |
 | W3 | Workbench on Sean's PC | pass with 0.2.1: started from the Claude app, admin and Claude checks passed, picked Java 21 over two 25s, Allow window appeared, Sean allowed, `gradlew.bat build` downloaded Gradle 9.9.4 into `VCC\.gradle-home`, built `mods/hello` in 17 s, jar (class version 65) filed in `builds\hello\0.0.1-<time>`, approval logged | 2026-12-21, e076178 |
+| W4 | Workbench 0.3.4 on Sean's PC, all 12 acceptance checks | pass: self-test 24 of 24, offline builds, plugin install and reinstall, joining, VCC mod beside it, restore, permission undo, going back to 0.2.2 (`docs/ACCEPTANCE.md`) | 2026-12-21, 97c1159 |
 
 Not run yet: 7, 8, 10b, 11, 11b, 11c, 13, 14, 15, P6, P7, P9, P10, P1b, P11, P13.

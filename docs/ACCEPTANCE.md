@@ -23,3 +23,15 @@ If something fails: one round of fixes. If that doesn't solve it, stop patching 
 Sean runs both administrator commands himself, and each one needs his approval at that moment.
 
 After it passes, security work is limited to concrete vulnerabilities and practical problems.
+
+## Result on Sean's PC, 2026-12-21: all 12 passed
+
+| # | Version | Note |
+|---|---|---|
+| 1 | 0.3.4 | 24 of 24, run twice. 0.3.3 failed the memory check: Java reserves 512 MB at start on a 32 GB PC, so the probe never ran |
+| 3, 5, 9 (project), 10 | 0.3.4 | 0.3.3 failed the second, offline build: Gradle deletes its zip after unpacking |
+| 2, 4, 6, 7, 8, 9 (world) | 0.3.3 | Not all repeated on 0.3.4. Allow clicks, plugin install, server start and restore were used again on it; joining, the mod, Deny and emergency stop were not. The code for those didn't change |
+| 11 | 0.3.3 admin copy, 0.3.4 helper | Undo matched the saved originals and the `plan` output from before the first grant. Build and server start were refused without the permission |
+| 12 | 0.2.2 and back | |
+
+Both failures were fixed in 0.3.4, the one allowed round of fixes. No Docker move needed.

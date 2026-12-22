@@ -33,7 +33,7 @@ Checked 2026-12-20 with folder listings and tool calls. Claude had no shell on t
 | VCC mod tools | works | Local MCP server `vcc` in the Claude desktop app. 17 tools with mod 0.2.0 |
 | Folder bridge (`device_list_dir`, `device_stage_files`, `device_commit_files`) | works | Per-folder approval by Sean. Granted: the profile `schematics` folder. Other folders list names only |
 | Shell on the PC (`device_bash`) | not available | Appeared once in a session, then dropped. A restart and "Add folder" didn't bring it back |
-| VCC workbench (local connector) | works (0.2.1, `C:\Users\mailt\.vcc\vcc-workbench-0.2.1.jar`) | Restricted build and test helper, see coding.md. Started by the Claude config entry `vcc-workbench` with Temurin 21 and `--root C:\Users\mailt\VCC`. Not sandboxed |
+| VCC workbench (local connector) | works (0.3.4, `C:\Users\mailt\.vcc\vcc-workbench-0.3.4.jar`, 2026-12-21) | Sandboxed builds, local Paper servers and backups. See workbench.md. Started by the Claude config entry `vcc-workbench` with Temurin 25; builds and servers use Temurin 21 |
 | Computer use | asked, not yet approved | Tiers: Blockbench full, Modrinth App full, VS Code click-only, File Explorer click-only. The Minecraft window (`javaw`) can't be granted |
 | Built-in browser | reachable | Docs, research, downloads (each download needs Sean's yes) |
 | GitHub `mailtoseansean-source/vcc` | public, read | Pushing needs `add_repo` with `access: push`. CI builds the jars |
