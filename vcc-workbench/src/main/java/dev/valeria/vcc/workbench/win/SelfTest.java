@@ -184,9 +184,15 @@ final class SelfTest {
         }
     }
 
+    /**
+     * Java reserves 1/64 of the PC's memory at start unless told otherwise: 512 MB on a 32 GB PC, which is this check's
+     * whole cap, so the probe died before it could measure anything. Start small instead.
+     */
+    static final List<String> MEMORY_PROBE_JVM = List.of("-Xms16m", "-Xmx3g");
+
     private void memoryCheck() {
         try {
-            String out = output(false, new Limits(512, 100, 8), List.of("-Xmx3g"), "alloc", "1536");
+            String out = output(false, new Limits(512, 100, 8), MEMORY_PROBE_JVM, "alloc", "1536");
             // Passes only with proof: the probe ran (it allocated at least once), never got past the cap, and didn't finish.
             int most = 0;
             Matcher m = Pattern.compile("(?m)^allocated (\\d+) MB").matcher(out);

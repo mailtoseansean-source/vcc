@@ -8,7 +8,7 @@ Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. S
 |---|---|---|
 | 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
 | 0.3.0 | HELD | Fourth review found bugs. The jar is in Sean's `.vcc` but must not be used |
-| 0.3.3 (stage 3 sandbox) | branch `dev/workbench-stage3` | Sandbox frozen; backups, restore and clean builds added. Needs Sean's approval before copying to his PC (2026-12-22). Ready for normal use when `docs/ACCEPTANCE.md` passes there |
+| 0.3.4 (stage 3 sandbox) | branch `dev/workbench-stage3` | Sandbox frozen; backups, restore and clean builds added. Needs Sean's approval before copying to his PC (2026-12-22). Ready for normal use when `docs/ACCEPTANCE.md` passes there |
 
 Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
 tested protections, not proof of complete security.

@@ -187,6 +187,16 @@ public class WinSandboxTest {
         assertTrue("peak " + m.group(1) + " MB over the 512 MB limit", Integer.parseInt(m.group(1)) <= 517);
     }
 
+    /** MaxRAM makes Java size itself as on a 32 GB PC, where the self-test's memory check first failed. */
+    @Test public void theMemoryCheckAlsoMeasuresOnA32GbPc() throws Exception {
+        List<String> old = List.of("-XX:MaxRAM=32g", "-Xmx3g"), now = new ArrayList<>(List.of("-XX:MaxRAM=32g"));
+        now.addAll(SelfTest.MEMORY_PROBE_JVM);
+        assertFalse("control: without a small start it dies first", run(false, new Limits(512, 100, 8), old, "alloc", "1536").contains("allocated"));
+        String out = run(false, new Limits(512, 100, 8), now, "alloc", "1536");
+        assertTrue(out, out.contains("allocated 64 MB"));
+        assertFalse(out, out.contains("allocated 576 MB") || out.contains("PROBE alloc OK"));
+    }
+
     @Test public void cpuHardCapHolds() throws Exception {
         String out = run(false, new Limits(1024, 10, 8), List.of(), "spin", "4", "5000");
         Matcher m = Pattern.compile("CPU (\\d+) WALL (\\d+) CORES (\\d+)").matcher(out);

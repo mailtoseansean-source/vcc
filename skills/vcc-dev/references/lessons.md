@@ -82,3 +82,4 @@ entries that say the same thing into one rule and drop ones a later fix made obs
 - 2026-12-22. Files moved into a folder by rename keep the permissions of where they were created (Windows). Extract a
   restore inside the target folder, or the sandbox can't open the restored files.
 - Excluding every folder called "build" loses Java packages named build. Only exclude it directly inside a Gradle module.
+- 2026-12-21. Java reserves 1/64 of the PC's RAM at start (512 MB on Sean's 32 GB). Give every probe or small-limit JVM an -Xms.
