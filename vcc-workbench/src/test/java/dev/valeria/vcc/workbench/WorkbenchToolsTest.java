@@ -64,7 +64,8 @@ public class WorkbenchToolsTest {
                 return Files.writeString(dir.resolve(b.fileName()), "jar");
             }
         });
-        tools.gradleShaSource(url -> "c".repeat(64));
+        tools.gradleShaSource(url -> ZIP_SHA);
+        tools.gradleZipSource((url, target) -> { zipDownloads.add(url.toString()); Files.writeString(target, zipBody); });
         tools.register(registry);
     }
 
@@ -72,7 +73,13 @@ public class WorkbenchToolsTest {
         runner.close();
     }
 
+    private static final String ZIP = "gradle zip", ZIP_SHA = BuildFingerprint.sha256(ZIP.getBytes());
+    private final List<String> zipDownloads = new java.util.ArrayList<>();
+    private String zipBody = ZIP;
+
+    /** A pinned project whose Gradle zip the helper already has. */
     private Path fakeProject(String name) throws Exception {
+        Files.writeString(Files.createDirectories(root.resolve("downloads/gradle")).resolve("gradle-9.9.4-bin.zip"), ZIP);
         Path p = root.resolve("mods").resolve(name);
         Files.createDirectories(p);
         Path w = p.resolve(Workspace.wrapperName());
@@ -81,7 +88,7 @@ public class WorkbenchToolsTest {
         Files.writeString(p.resolve("build.gradle"), "plugins { id 'java' }\n");
         Files.writeString(p.resolve("settings.gradle"), "rootProject.name = '" + name + "'\n");
         Files.createDirectories(p.resolve("gradle/wrapper"));
-        Files.writeString(p.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\ndistributionSha256Sum=" + "b".repeat(64) + "\n");
+        Files.writeString(p.resolve("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\ndistributionSha256Sum=" + ZIP_SHA + "\n");
         Files.writeString(p.resolve("gradle/verification-metadata.xml"), "<verification-metadata/>\n");
         return p;
     }
@@ -219,6 +226,35 @@ public class WorkbenchToolsTest {
         assertTrue(asked.get(before + 2), asked.get(before + 2).contains("Internet: YES"));
     }
 
+    /** What the real wrapper does: unpacks its zip, then deletes it. The next offline build must still start. */
+    @Test public void offlineBuildsWorkAfterTheWrapperDeletesItsZip() throws Exception {
+        Path p = fakeProject("hello"), kept = root.resolve("downloads/gradle/gradle-9.9.4-bin.zip");
+        Files.delete(kept);
+        String zip = "wrapper/dists/gradle-9.9.4-bin/cz5288b31tb0e8cpplasp7z5l/gradle-9.9.4-bin.zip";
+        Files.writeString(p.resolve(Workspace.wrapperName()), "#!/bin/sh\nset -e\ncat \"$GRADLE_USER_HOME/" + zip + "\"\nrm \"$GRADLE_USER_HOME/" + zip + "\"\n");
+        String early = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+        assertTrue(early, early.startsWith("ERROR") && early.contains("internet: true"));
+        assertEquals(List.of(), zipDownloads);
+        String online = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}");
+        assertTrue(online, online.contains("DONE") && online.contains(ZIP));
+        for (int i = 0; i < 2; i++) {
+            String offline = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}");
+            assertTrue(offline, offline.contains("DONE") && offline.contains(ZIP));
+        }
+        assertEquals("downloaded once", List.of("https://services.gradle.org/distributions/gradle-9.9.4-bin.zip"), zipDownloads);
+    }
+
+    @Test public void aGradleZipThatDoesntMatchThePinIsNeverUsed() throws Exception {
+        fakeProject("hello");
+        Path kept = root.resolve("downloads/gradle/gradle-9.9.4-bin.zip");
+        Files.writeString(kept, "tampered");
+        assertTrue(call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"]}").startsWith("ERROR"));
+        zipBody = "also wrong";
+        String out = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"internet\":true}");
+        assertTrue(out, out.startsWith("ERROR") && out.contains("pinned checksum"));
+        assertFalse(Files.exists(root.resolve("downloads/gradle/gradle-9.9.4-bin.zip.part")));
+    }
+
     @Test public void unpinnedProjectsAreRefusedUntilPinned() throws Exception {
         Path p = fakeProject("hello");
         Files.delete(p.resolve("gradle/verification-metadata.xml"));
@@ -228,7 +264,7 @@ public class WorkbenchToolsTest {
         String pinned = call("gradle_pin", "{\"project\":\"hello\"}");
         assertTrue(pinned, pinned.contains("--write-verification-metadata sha256"));
         assertFalse(pinned, pinned.contains("--offline"));
-        assertTrue(Files.readString(p.resolve("gradle/wrapper/gradle-wrapper.properties")).contains("distributionSha256Sum=" + "c".repeat(64)));
+        assertTrue(Files.readString(p.resolve("gradle/wrapper/gradle-wrapper.properties")).contains("distributionSha256Sum=" + ZIP_SHA));
         assertTrue(asked.get(asked.size() - 1), asked.get(asked.size() - 1).contains("PINNING"));
     }
 

@@ -39,7 +39,7 @@ It runs as Sean, never elevated (refuses to start elevated). It can read and wri
 
 Supply chain of the helper's own build: the Gradle distribution is pinned by SHA-256 in `gradle-wrapper.properties`, and every downloaded dependency by SHA-256 in `gradle/verification-metadata.xml` (generated on Linux and Windows, which agreed). Jars that Fabric Loom generates locally (remapped and merged Minecraft and Fabric API jars) differ by OS, so they are trusted by rule; their inputs are verified.
 
-Builds run with `--offline` unless Sean allows internet for that run. Each build re-checks the cached Gradle zip against the pinned SHA-256 and unpacks it fresh, so an earlier build can't leave a modified Gradle behind. The sandbox is reserved before the build scripts are hashed and stays reserved until the build has started, so no other job there can change files between the check, the Allow window and the launch.
+Builds run with `--offline` unless Sean allows internet for that run. The helper keeps its own copy of the Gradle zip in VCC\downloads\gradle (no sandbox can write there), checks it against the pinned SHA-256, and gives it to each build to unpack fresh, so an earlier build can't leave a modified Gradle behind. The sandbox is reserved before the build scripts are hashed and stays reserved until the build has started, so no other job there can change files between the check, the Allow window and the launch.
 
 Residual risks:
 - A bug in the helper's handling of untrusted files or output would run with Sean's rights. Mitigation: small surface, size caps, no parsing beyond line splitting, properties and two YAML flags.

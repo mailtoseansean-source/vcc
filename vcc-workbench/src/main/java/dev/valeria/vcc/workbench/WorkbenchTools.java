@@ -242,6 +242,12 @@ public final class WorkbenchTools {
         String sha(java.net.URI url) throws Exception;
     }
 
+    private GradlePins.ZipSource gradleZip = GradlePins::download;
+
+    void gradleZipSource(GradlePins.ZipSource s) {
+        gradleZip = s;
+    }
+
     private ShaSource gradleSha = url -> GradlePins.fetchSha(java.net.http.HttpClient.newBuilder()
             .followRedirects(java.net.http.HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(20)).build(), url);
 
@@ -407,7 +413,8 @@ public final class WorkbenchTools {
         String distNote;
         try {
             distNote = GradlePins.freshDistribution(ws.root(), project, gradleHome);
-        } catch (WorkbenchException e) {
+            GradlePins.supplyZip(ws.root(), project, gradleHome, internet, gradleZip);
+        } catch (WorkbenchException | IOException e) {
             return refuse("gradle_run", a, e.getMessage());
         }
         if (!distNote.isEmpty()) log.event("gradle_dist", obj("note", distNote));

@@ -78,6 +78,63 @@ public class WinEndToEndTest {
         assertTrue(Files.exists(project.resolve("build/libs/e2e.jar")));
     }
 
+    /**
+     * Sean's own first steps with a real plugin, through the same tools Claude calls: pin with internet, build offline
+     * twice, change the source and version and build offline, clean build, build offline again.
+     */
+    @Test public void aPluginIsPinnedThenBuiltOfflineAgainAndAgain() throws Exception {
+        Path repo = Path.of(System.getProperty("user.dir")).getParent();
+        Path project = Files.createDirectories(ws.resolve("plugins/seq/gradle/wrapper")).getParent().getParent();
+        for (String f : List.of("gradlew.bat", "gradle/wrapper/gradle-wrapper.jar")) Files.copy(repo.resolve(f), project.resolve(f));
+        StringBuilder props = new StringBuilder(); // not pinned yet, like a new project
+        for (String line : Files.readAllLines(repo.resolve("gradle/wrapper/gradle-wrapper.properties"))) {
+            if (!line.startsWith("distributionSha256Sum")) props.append(line).append('\n');
+        }
+        Files.writeString(project.resolve("gradle/wrapper/gradle-wrapper.properties"), props);
+        Files.writeString(project.resolve("settings.gradle"), "rootProject.name = 'seq'\n");
+        Files.writeString(project.resolve("gradle.properties"), "version=0.1.0\n");
+        Files.writeString(project.resolve("build.gradle"), """
+                plugins { id 'java' }
+                repositories { mavenCentral(); maven { url = 'https://repo.papermc.io/repository/maven-public/' } }
+                dependencies { compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT' }
+                tasks.withType(JavaCompile).configureEach { options.release = 21 }
+                """);
+        Path src = Files.createDirectories(project.resolve("src/main/java/seq")).resolve("Seq.java");
+        Files.writeString(src, "package seq; public final class Seq extends org.bukkit.plugin.java.JavaPlugin { String v = \"one\"; }\n");
+
+        java.time.Clock clock = java.time.Clock.systemDefaultZone();
+        Path logs = ws.resolve("logs");
+        dev.valeria.vcc.workbench.WorkbenchLog log = new dev.valeria.vcc.workbench.WorkbenchLog(logs, clock);
+        dev.valeria.vcc.workbench.StopSwitch stop = new dev.valeria.vcc.workbench.StopSwitch(ws);
+        dev.valeria.vcc.workbench.JobRunner runner = new dev.valeria.vcc.workbench.JobRunner(logs, stop, log, 50L * 1024 * 1024, launcher);
+        var registry = new dev.valeria.vcc.core.tools.ToolRegistry();
+        new dev.valeria.vcc.workbench.WorkbenchTools(new Workspace(ws), stop, runner, log,
+                new dev.valeria.vcc.workbench.ApprovalStore(ws.getParent().resolve("seq-approvals.json")), (title, body) -> true,
+                () -> java.util.Optional.of(jdk), clock, Duration.ofMinutes(5),
+                new dev.valeria.vcc.workbench.Backups(ws, dev.valeria.vcc.workbench.Settings.DEFAULTS, clock, () -> Long.MAX_VALUE)).register(registry);
+        try {
+            tool(registry, "gradle_pin", "{\"project\":\"seq\"}");
+            String offline = "{\"project\":\"seq\",\"tasks\":[\"build\"]}";
+            tool(registry, "gradle_run", offline);
+            tool(registry, "gradle_run", offline);
+            Files.writeString(src, Files.readString(src).replace("one", "two"));
+            Files.writeString(project.resolve("gradle.properties"), "version=0.1.1\n");
+            assertTrue(tool(registry, "gradle_run", offline).contains("seq-0.1.1.jar"));
+            assertTrue(tool(registry, "gradle_run", "{\"project\":\"seq\",\"tasks\":[\"build\"],\"clean\":true,\"internet\":true}").contains("seq-0.1.1.jar"));
+            tool(registry, "gradle_run", offline);
+        } finally {
+            runner.close();
+        }
+    }
+
+    private static String tool(dev.valeria.vcc.core.tools.ToolRegistry registry, String name, String args) throws Exception {
+        var r = registry.call(name, com.google.gson.JsonParser.parseString(args).getAsJsonObject());
+        System.out.println("TOOL " + name + " " + args + "\n" + r.firstText());
+        assertFalse(r.firstText(), r.isError());
+        assertTrue(r.firstText(), r.firstText().contains("DONE (exit 0)"));
+        return r.firstText();
+    }
+
     @Test public void paperRunsOnlineOnceThenOffline() throws Exception {
         HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
         PaperDownloads.Build b = PaperDownloads.latestStable("1.21.11", PaperDownloads.fetchBuildsJson(http, "1.21.11"));
