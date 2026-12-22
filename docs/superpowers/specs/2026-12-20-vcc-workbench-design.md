@@ -234,3 +234,13 @@ Allow windows, build-script fingerprints, task and flag allowlists, server.prope
 ### Verified
 
 GitHub windows-2025 runner: 19 probes (blocked: Documents write, home file read, credential-style folder, other project, AppData, environment, HKCU, offline network, memory, CPU, process count, breakaway, detached child after stop and after main exit; controls: own folder write, internet when allowed; fail closed), a Gradle build, and a Paper 1.21.11 server online then offline, all inside the sandbox. Not yet verified on Sean's PC.
+
+## Backups, restore and clean builds (0.3.2, approved by Sean 2026-12-22)
+
+- Zips in VCC\backups, one set per project, per test server, and one for assets (models, textures, resourcepacks, schematics, docs).
+  Made before builds, server_install and server_start while the sandbox is reserved, or by backup_create. Skipped if names, sizes and times are unchanged.
+- Kept: 5 per project (and assets), 3 per server, 20 GB in all, plus pinned ones. Over the cap the oldest unpinned go first, never another folder's only backup;
+  if it still doesn't fit, the new backup and the action that wanted it are refused.
+- Restore: Allow, checksum check, safety backup, unpack inside the target, swap by renames, journal in backups\. A restore cut short is undone at the next start.
+- gradle_run clean: deletes module build/.gradle/.kotlin folders, the project's Gradle home and its sandbox home and temp, after the Allow. Needs internet.
+- Settings in VCC\workbench.properties: backup.projects, backup.servers, backup.cap.gb, disk.floor.gb (10).

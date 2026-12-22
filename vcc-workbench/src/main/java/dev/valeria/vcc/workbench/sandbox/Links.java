@@ -48,7 +48,15 @@ public final class Links {
                 for (Path c : s.toList()) deleteTree(c);
             }
         }
-        Files.deleteIfExists(p);
+        try {
+            Files.deleteIfExists(p);
+        } catch (java.nio.file.AccessDeniedException e) {
+            // Windows won't delete a read-only file (git marks its objects read-only).
+            var dos = Files.getFileAttributeView(p, java.nio.file.attribute.DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (dos == null || isLinkLike(p) || !dos.readAttributes().isReadOnly()) throw e;
+            dos.setReadOnly(false);
+            Files.deleteIfExists(p);
+        }
     }
 
     /** Regular files under root, at most maxDepth deep, never entering a link or junction. */

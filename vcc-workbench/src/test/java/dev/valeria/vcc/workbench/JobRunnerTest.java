@@ -274,4 +274,15 @@ public class JobRunnerTest {
         r.close();
         assertTrue(collected.get());
     }
+
+    @Test public void noJobStartsBelowTheFreeSpaceFloor() throws Exception {
+        Path root = tmp.getRoot().toPath();
+        try (JobRunner r = new JobRunner(root.resolve("logs"), new StopSwitch(root), new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()))) {
+            r.minFreeBytes(Long.MAX_VALUE);
+            WorkbenchException e = assertThrows(WorkbenchException.class, () -> r.start("test", List.of("sh", "-c", "true"), root, Map.of(), Duration.ofSeconds(10)));
+            assertTrue(e.getMessage(), e.getMessage().contains("free"));
+            r.minFreeBytes(1);
+            r.start("test", List.of("sh", "-c", "true"), root, Map.of(), Duration.ofSeconds(10));
+        }
+    }
 }

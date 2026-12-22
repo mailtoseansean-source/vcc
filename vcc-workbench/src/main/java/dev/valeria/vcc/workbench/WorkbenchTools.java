@@ -85,11 +85,13 @@ public final class WorkbenchTools {
     private final Supplier<Optional<Path>> java21;
     private final Clock clock;
     private final Duration firstWait;
+    private final Backups backups;
     private final Map<String, Build> builds = new ConcurrentHashMap<>();
     private final Map<String, String> organized = new ConcurrentHashMap<>();
 
     public WorkbenchTools(Workspace ws, StopSwitch stop, JobRunner runner, WorkbenchLog log, ApprovalStore approvals,
-                          Approvals ask, Supplier<Optional<Path>> java21, Clock clock, Duration firstWait) {
+                          Approvals ask, Supplier<Optional<Path>> java21, Clock clock, Duration firstWait, Backups backups) {
+        this.backups = backups;
         this.ws = ws;
         this.stop = stop;
         this.runner = runner;
@@ -106,9 +108,10 @@ public final class WorkbenchTools {
         r.register(def("workbench_status", "State of the VCC workbench: workspace folder, emergency stop, Java 21, Gradle projects, running and recent jobs.", "{}", true, false), a -> status());
         r.register(def("workspace_init", "Creates any missing standard folders in the VCC workspace. Never deletes or overwrites.", "{}", false, false), a -> init());
         r.register(def("java_info", "The Java 21 the workbench uses for builds and test servers, and other JDKs it found.", "{}", true, false), a -> javaInfo());
-        r.register(def("gradle_run", "Runs Gradle tasks in a project under plugins/, mods/ or source/ with Java 21. New or changed build scripts need Sean's Allow on his PC. Returns within about 50 s; long builds give a job id for job_status. Jars go to builds/, test reports to test-results/.",
+        r.register(def("gradle_run", "Runs Gradle tasks in a project under plugins/, mods/ or source/ with Java 21. New or changed build scripts need Sean's Allow on his PC. Returns within about 50 s; long builds give a job id for job_status. Jars go to builds/, test reports to test-results/. The project and shared assets are backed up first if they changed.",
                 "{\"project\":{\"type\":\"string\",\"description\":\"Project folder name\"},\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Gradle tasks, e.g. [\\\"build\\\"]\"},\"flags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Optional: --stacktrace, --info, --offline, --console=plain, --no-daemon, --refresh-dependencies\"},"
-                        + "\"internet\":{\"type\":\"boolean\",\"description\":\"Default false: the build runs offline (--offline, no network). True asks Sean to allow internet for this one build: needed the first time and when dependencies change.\"}}",
+                        + "\"internet\":{\"type\":\"boolean\",\"description\":\"Default false: the build runs offline (--offline, no network). True asks Sean to allow internet for this one build: needed the first time and when dependencies change.\"},"
+                        + "\"clean\":{\"type\":\"boolean\",\"description\":\"Default false. True first deletes this project's build outputs, Gradle caches and sandbox folders (never sources), to recover when old build state is broken or not trusted. Needs internet: true, because everything is downloaded and checksum-checked again.\"}}",
                 false, false, "project", "tasks"), this::gradleRun);
         r.register(def("gradle_pin", "Pins a project's build inputs once: writes gradle.org's SHA-256 for the Gradle download into gradle-wrapper.properties and runs one build WITH internet that records every dependency's SHA-256 in gradle/verification-metadata.xml. Needs Sean's Allow. Builds refuse to run until a project is pinned.",
                 "{\"project\":{\"type\":\"string\"}}", false, false, "project"), this::gradlePin);
@@ -133,6 +136,14 @@ public final class WorkbenchTools {
                 "{" + nameProp + ",\"lines\":{\"type\":\"integer\"}}", true, false, "name"), this::serverLog);
         r.register(def("server_stop", "Stops a test server cleanly (saves the world), killing it after 60 s if it hangs.",
                 "{" + nameProp + "}", false, true, "name"), this::serverStop);
+        String idProp = "\"id\":{\"type\":\"string\",\"description\":\"Backup id from backup_list\"}";
+        r.register(def("backup_create", "Makes a backup now (skipped if nothing changed since the last one). Builds, server_install and server_start already do this by themselves. A server must be stopped.",
+                "{\"target\":{\"type\":\"string\",\"description\":\"plugins/<name>, mods/<name>, source/<name>, test-servers/<name>, or assets (models, textures, resourcepacks, schematics, docs)\"}}", false, false, "target"), this::backupCreate);
+        r.register(def("backup_list", "Every backup with its id, time, size and whether it is pinned, and how much of the space cap is used.", "{}", true, false), a -> backupList());
+        r.register(def("backup_pin", "Pins a backup so it is never deleted automatically, or unpins it.",
+                "{" + idProp + ",\"pinned\":{\"type\":\"boolean\"}}", false, false, "id", "pinned"), this::backupPin);
+        r.register(def("backup_restore", "Puts a project, test server or the assets back to a backup, after Sean's Allow. The current files are backed up first, so a restore can be undone. A server must be stopped.",
+                "{" + idProp + "}", false, true, "id"), this::backupRestore);
         r.register(def("sandbox_selftest", "Runs harmless simulated violations inside the real sandbox on this PC (file, registry, environment, network, memory, CPU, process and escape checks, plus two controls) and reports each result. Takes about a minute.",
                 "{}", false, false), a -> {
                     if (stop.isOn()) return refuse("sandbox_selftest", a, StopSwitch.MESSAGE);
@@ -191,6 +202,7 @@ public final class WorkbenchTools {
         b.append("Isolation: ").append(runner.launcherDescription()).append('\n');
         String setup = runner.setupNeeded(ws.root());
         if (!setup.isEmpty()) b.append("SETUP NEEDED: ").append(setup).append('\n');
+        b.append("Backups: ").append(backups.summary()).append('\n');
         List<Path> projects = ws.projects();
         b.append("Projects: ").append(projects.isEmpty() ? "none yet" : "").append('\n');
         for (Path p : projects) b.append("  ").append(ws.root().relativize(p).toString().replace('\\', '/')).append('\n');
@@ -317,13 +329,17 @@ public final class WorkbenchTools {
         String folder = name;
         String rel = ws.root().relativize(project).toString().replace('\\', '/');
         boolean internet = a.has("internet") && a.get("internet").isJsonPrimitive() && a.get("internet").getAsBoolean();
+        boolean clean = a.has("clean") && a.get("clean").isJsonPrimitive() && a.get("clean").getAsBoolean();
+        if (clean && !internet) {
+            return refuse("gradle_run", a, "A clean build deletes the project's downloaded Gradle and dependencies too, so it needs internet: true (Sean allows it for that build) to fetch and check them again.");
+        }
         // Each project has its own Gradle home, so one build can't tamper with another build's cached jars or Gradle itself.
         Path gradleHome = ws.root().resolve(".gradle-home").resolve(box);
         Map<String, String> files;
         try {
             dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), gradleHome);
             Files.createDirectories(gradleHome);
-            files = fingerprint(project, gradleHome);
+            files = fingerprint(project, clean ? null : gradleHome); // a clean build deletes the Gradle home first
         } catch (WorkbenchException | IOException e) {
             return refuse("gradle_run", a, "Can't check the build scripts: " + e.getMessage());
         }
@@ -344,7 +360,7 @@ public final class WorkbenchTools {
             Set<String> show = before.isEmpty() ? files.keySet() : BuildFingerprint.changed(before, files);
             String body = "Claude wants to run Gradle in " + rel + ".\nTasks: " + String.join(" ", tasks) + (flags.isEmpty() ? "" : "\nFlags: " + String.join(" ", flags))
                     + "\nSandbox: " + box + ". It may write only " + rel + " and its own Gradle home and temp folders."
-                    + "\nInternet: " + (internet ? "YES, for this build only" : "no (offline build)") + "\n\n"
+                    + "\nInternet: " + (internet ? "YES, for this build only" : "no (offline build)") + "\n\n" + (clean ? CLEAN_NOTE : "")
                     + (pin ? "PINNING: this run records the checksums every later build is checked against:\n  Gradle download SHA-256 (from gradle.org): " + pinnedSha
                             + "\n  every dependency's SHA-256, written to " + GradlePins.METADATA + " (trusted as downloaded now).\n\n" : "") + what
                     + "\n\nThe build runs inside a Windows sandbox, but its build scripts, source code and tests all run as code you are choosing to run. Allow only if you expect this."
@@ -355,13 +371,14 @@ public final class WorkbenchTools {
             d.addProperty("allowed", ok);
             log.event("approval", d);
             if (!ok) return refuse("gradle_run", a, "Sean denied the build scripts of " + rel + " (or didn't answer in 2 minutes).");
-            String edited = changedSince(files, project, gradleHome);
+            String edited = changedSince(files, project, clean ? null : gradleHome);
             if (edited != null) return refuse("gradle_run", a, edited);
             approvals.approve(key, hash, files);
             internetAllowed = internet; // the window above named the internet access
         }
         if (internet && !internetAllowed) {
             boolean ok = ask.ask("Allow internet for this build?", "Claude wants to run Gradle in " + rel + " WITH internet access, for this one build.\n\n"
+                    + (clean ? CLEAN_NOTE : "")
                     + "Gradle needs it the first time (to download Gradle itself) and whenever dependencies change. "
                     + "With internet on, the build scripts can send anything in this project folder to any website. "
                     + "They still can't read your other files. The next build is offline again unless you allow it again.");
@@ -371,8 +388,15 @@ public final class WorkbenchTools {
             if (!ok) return refuse("gradle_run", a, "Sean didn't allow internet for this build. Run it offline instead.");
         }
         // The internet question can stay open for 2 minutes: check again after the last question.
-        String changed = changedSince(files, project, gradleHome);
+        String changed = changedSince(files, project, clean ? null : gradleHome);
         if (changed != null) return refuse("gradle_run", a, changed);
+        try {
+            backup(rel, "build");
+            backup("assets", "build");
+            if (clean) clean(project, gradleHome, box);
+        } catch (WorkbenchException | IOException e) {
+            return refuse("gradle_run", a, "Couldn't back up or clean before the build, so it wasn't started: " + e.getMessage());
+        }
         if (pin) {
             try {
                 GradlePins.pinWrapper(ws.root(), project, pinnedSha);
@@ -427,6 +451,91 @@ public final class WorkbenchTools {
         return report(job);
     }
 
+    private static final String CLEAN_NOTE = "Clean build: first deletes this project's build outputs, Gradle caches and sandbox folders. Sources stay.\n\n";
+
+    /** Everything an earlier build could have left behind for the next one. Sources, scripts and pins stay. */
+    private void clean(Path project, Path gradleHome, String box) throws WorkbenchException, IOException {
+        List<String> gone = Regenerable.deleteBuildState(project);
+        for (Path d : List.of(gradleHome, ws.root().resolve("sandboxes").resolve(box))) {
+            dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), d.getParent());
+            dev.valeria.vcc.workbench.sandbox.Links.deleteTree(d);
+        }
+        Files.createDirectories(gradleHome);
+        log.event("clean", obj("deleted", String.join(", ", gone) + ", Gradle home and sandbox folders of " + box));
+    }
+
+    // ---- backups ----
+
+    private Optional<Backups.Entry> backup(String target, String reason) throws WorkbenchException, IOException {
+        Optional<Backups.Entry> e = backups.create(target, reason);
+        e.ifPresent(x -> log.event("backup", obj("id", x.id())));
+        return e;
+    }
+
+    /** Keeps the target's sandbox empty while its files are copied or replaced. */
+    private void holdTarget(String target, JobRunner.Hold hold) throws WorkbenchException, InterruptedException {
+        Backups.checkTarget(target);
+        if (target.equals("assets")) return;
+        Path dir = ws.resolve(target); // the real folder, however it was typed
+        if (target.startsWith("test-servers/")) {
+            reserveStopped(dir.getFileName().toString(), dir, hold);
+        } else {
+            runner.reserve("vcc.build." + sandboxPart(dir.getParent().getFileName().toString()) + "." + sandboxPart(dir.getFileName().toString()), hold);
+        }
+    }
+
+    private ToolResult backupCreate(JsonObject a) throws Exception {
+        try (JobRunner.Hold hold = new JobRunner.Hold()) {
+            String target = str(a, "target").replace('\\', '/');
+            holdTarget(target, hold);
+            if (!target.equals("assets")) target = ws.root().relativize(ws.resolve(target)).toString().replace('\\', '/');
+            Optional<Backups.Entry> e = backup(target, "manual");
+            return ToolResult.text(e.map(x -> "Backed up " + x.files() + " files (" + Backups.mb(x.bytes()) + ") as " + x.id()
+                    + (x.skippedLinks() > 0 ? ". " + x.skippedLinks() + " links weren't copied." : ".")).orElse("Nothing changed since the last backup of " + target + ", so no new one was made."));
+        } catch (WorkbenchException | IOException e) {
+            return refuse("backup_create", a, "No backup was made: " + e.getMessage());
+        }
+    }
+
+    private ToolResult backupList() throws IOException {
+        StringBuilder b = new StringBuilder(backups.summary()).append('\n');
+        for (Backups.Entry e : backups.list()) {
+            b.append(e.id()).append("  ").append(e.files()).append(" files  ").append(Backups.mb(e.bytes())).append(e.pinned() ? "  PINNED" : "").append('\n');
+        }
+        return ToolResult.text(b.toString());
+    }
+
+    private ToolResult backupPin(JsonObject a) throws Exception {
+        try {
+            boolean on = a.has("pinned") && a.get("pinned").isJsonPrimitive() && a.get("pinned").getAsBoolean();
+            backups.pin(str(a, "id"), on);
+            return ToolResult.text((on ? "Pinned " : "Unpinned ") + str(a, "id") + ".");
+        } catch (WorkbenchException e) {
+            return refuse("backup_pin", a, e.getMessage());
+        }
+    }
+
+    private ToolResult backupRestore(JsonObject a) throws Exception {
+        if (stop.isOn()) return refuse("backup_restore", a, StopSwitch.MESSAGE);
+        try (JobRunner.Hold hold = new JobRunner.Hold()) {
+            Backups.Entry e = backups.get(str(a, "id"));
+            holdTarget(e.target(), hold);
+            boolean ok = ask.ask("Restore this backup?", "Claude wants to put " + e.target() + " back to its backup from "
+                    + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(e.time()), clock.getZone()).withNano(0) + " (" + e.files() + " files, " + Backups.mb(e.bytes())
+                    + ").\nBackup: " + e.id() + "\n\nThe current files are replaced, and files added since then are removed. "
+                    + "They are backed up first, so this can be undone. Build outputs, caches and logs aren't part of backups.");
+            JsonObject d = obj("restore", e.id());
+            d.addProperty("allowed", ok);
+            log.event("approval", d);
+            if (!ok) return refuse("backup_restore", a, "Sean denied the restore (or didn't answer in 2 minutes). Nothing changed.");
+            Optional<Backups.Entry> undo = backups.restore(e.id());
+            log.event("restore", obj("id", e.id()));
+            return ToolResult.text("Restored " + e.target() + " from " + e.id() + "." + undo.map(u -> " To undo it, restore " + u.id() + ".").orElse(""));
+        } catch (WorkbenchException | IOException e) {
+            return refuse("backup_restore", a, e.getMessage());
+        }
+    }
+
     private ToolResult jobStatus(JsonObject a) throws Exception {
         String id = str(a, "id");
         Optional<Job> j = runner.get(id);
@@ -439,7 +548,7 @@ public final class WorkbenchTools {
         String id = str(a, "id");
         boolean ok = runner.cancel(id);
         log.event("job_cancel", obj("id", id));
-        return ok ? ToolResult.text("Cancelled " + id + " and its process tree. (Until stage 3, a process that detached from the tree can survive.)") : ToolResult.error("No running job with id \"" + id + "\".");
+        return ok ? ToolResult.text("Cancelled " + id + " and everything it started.") : ToolResult.error("No running job with id \"" + id + "\".");
     }
 
     private ToolResult emergencyStop(JsonObject a) throws IOException {
@@ -548,10 +657,11 @@ public final class WorkbenchTools {
             if (!Files.isRegularFile(jar)) throw new WorkbenchException("There's no builds/" + rel + ".");
             Path target = dir.resolve("plugins").resolve(jar.getFileName().toString());
             dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), target);
+            backup("test-servers/" + name, "install");
             Files.createDirectories(target.getParent());
             dev.valeria.vcc.workbench.sandbox.SafeFiles.copy(jar, ws.root(), target);
             return ToolResult.text("Copied to " + target + ".");
-        } catch (WorkbenchException e) {
+        } catch (WorkbenchException | IOException e) {
             return refuse("server_install", a, e.getMessage());
         }
     }
@@ -603,7 +713,8 @@ public final class WorkbenchTools {
             dev.valeria.vcc.workbench.sandbox.Links.requireNone(ws.root(), dir.resolve("server.properties"));
             TestServers.requireReady(dir); // again after the question above
             cmd = TestServers.startCommand(java.get(), dir, mem);
-        } catch (WorkbenchException e) {
+            backup("test-servers/" + name, "start");
+        } catch (WorkbenchException | IOException e) {
             return refuse("server_start", a, e.getMessage());
         }
         TestServers.setOnlineMode(dir, internet);
@@ -853,7 +964,7 @@ public final class WorkbenchTools {
 
     private static Map<String, String> fingerprint(Path project, Path gradleHome) throws IOException {
         Map<String, String> files = new java.util.TreeMap<>(BuildFingerprint.files(project));
-        files.putAll(BuildFingerprint.gradleHomeFiles(gradleHome));
+        if (gradleHome != null) files.putAll(BuildFingerprint.gradleHomeFiles(gradleHome));
         return files;
     }
 

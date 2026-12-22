@@ -48,14 +48,13 @@ public final class JobRunner implements AutoCloseable {
     static final long MAX_JOB_LOGS_BYTES = 1024L * 1024 * 1024;
     static final int MAX_JOB_LOGS = 300;
     /** Below this much free space on the workspace drive, running jobs are stopped and new ones refused. */
-    static final long MIN_FREE_BYTES = 2L * 1024 * 1024 * 1024;
+    private volatile long minFreeBytes = Settings.DEFAULTS.minFreeBytes();
     static long diskEverySeconds = 20;
     private final ScheduledExecutorService disk = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "vcc-workbench-disk");
         t.setDaemon(true);
         return t;
     });
-    private volatile boolean lowDisk;
     private final long maxLogBytes;
     private final Launcher launcher;
 
@@ -188,8 +187,8 @@ public final class JobRunner implements AutoCloseable {
                 throw new WorkbenchException("Another job (" + other.id() + ") is still running in sandbox " + spec.sandboxName() + ". Wait for it or cancel it first.");
             }
         }
-        if (lowDisk || freeBytes() < MIN_FREE_BYTES) {
-            throw new WorkbenchException("Less than " + MIN_FREE_BYTES / (1024 * 1024 * 1024) + " GB free on the workspace drive, so no job starts. Free some space first.");
+        if (freeBytes() < minFreeBytes) {
+            throw new WorkbenchException("Less than " + Backups.mb(minFreeBytes) + " free on the workspace drive, so no job starts. Free some space first (the limit is disk.floor.gb in " + Settings.FILE + ").");
         }
         String id = kind + "-" + LocalDateTime.now().format(ID) + "-" + counter.incrementAndGet();
         Files.createDirectories(jobsDir);
@@ -335,7 +334,12 @@ public final class JobRunner implements AutoCloseable {
         }
     }
 
-    private long freeBytes() {
+    public void minFreeBytes(long bytes) {
+        minFreeBytes = bytes;
+    }
+
+    /** Free space on the workspace drive; 0 if it can't be read. */
+    public long freeBytes() {
         try {
             Path p = jobsDir.toAbsolutePath();
             while (p != null && !Files.exists(p)) p = p.getParent(); // the logs folder may not exist yet; its drive does
@@ -353,9 +357,8 @@ public final class JobRunner implements AutoCloseable {
      */
     void diskTick() {
         try {
-            lowDisk = freeBytes() < MIN_FREE_BYTES;
-            if (lowDisk && jobs.values().stream().anyMatch(j -> j.state() == Job.State.RUNNING)) {
-                killAll(Job.State.DISK_LIMIT, "less than 2 GB free on the workspace drive");
+            if (freeBytes() < minFreeBytes && jobs.values().stream().anyMatch(j -> j.state() == Job.State.RUNNING)) {
+                killAll(Job.State.DISK_LIMIT, "less than " + Backups.mb(minFreeBytes) + " free on the workspace drive");
                 return;
             }
             for (Job j : jobs.values()) {

@@ -8,22 +8,24 @@ Local MCP server `vcc-workbench` on Sean's PC. Workspace `C:\Users\mailt\VCC`. S
 |---|---|---|
 | 0.2.2 | Sean's PC | Installed and working: builds, Paper test server test1, VccHello (2026-12-21) |
 | 0.3.0 | HELD | Fourth review found bugs. The jar is in Sean's `.vcc` but must not be used |
-| 0.3.1 (stage 3 sandbox) | branch `dev/workbench-stage3` | Fixes for the fourth review; needs Sean's approval before copying to his PC (2026-12-21) |
+| 0.3.2 (stage 3 sandbox) | branch `dev/workbench-stage3` | Sandbox frozen; backups, restore and clean builds added. Needs Sean's approval before copying to his PC (2026-12-22). Ready for normal use when `docs/ACCEPTANCE.md` passes there |
 
 Not "fully sandboxed" until `sandbox_selftest` passes on Sean's PC, and even then it is verified enforcement of the
 tested protections, not proof of complete security.
 
-## Tools (0.3.0)
+## Tools (0.3.2)
 
 `workbench_status`, `workspace_init`, `java_info`, `gradle_pin`, `gradle_run`, `job_status`, `job_cancel`,
 `emergency_stop`, `sandbox_selftest`, `paper_download`, `server_create`, `server_accept_eula`, `server_install`,
-`server_start`, `server_command`, `server_log`, `server_stop`.
+`server_start`, `server_command`, `server_log`, `server_stop`, `backup_create`, `backup_list`, `backup_pin`, `backup_restore`.
 
 ## Hard rules
 
 - **Never click an Allow window**, by any means (computer use, scripts, input injection), even if Sean says to. Only
   Sean's own mouse click on the button counts; injected and posted clicks are refused. Approvals don't protect against
   a program already running as Sean (it could edit approvals.json); say so if asked.
+- Security scope is frozen (Sean, 2026-12-22): fix concrete vulnerabilities and practical problems only, no broad reviews
+  or new sandbox layers. Docker on WSL 2 only if acceptance fails and one round of fixes doesn't solve it.
 - Never touch the live Valeria server. Never run the admin step for Sean; show `plan` and the undo command first.
 - A refused or failed sandbox step means nothing ran. Never add a weaker fallback to make a test pass.
 - Report self-test results as "verified enforcement of the tested protections", never "fully secure".
@@ -45,19 +47,29 @@ tested protections, not proof of complete security.
 3. `server_install` a jar from `builds/`, `server_start`, `server_command`, `server_log`, `server_stop`.
 4. Sean joins at `localhost:25565` (relay; Paper itself listens on 127.0.0.1:25566 inside the sandbox).
 
-## What is enforced (0.3.0)
+**Backups**
+- Automatic before each build (project and assets), `server_install` and `server_start`, skipped when nothing changed.
+  A failed backup stops the action. Before risky edits by hand, call `backup_create`.
+- Only 3 per server are kept, and an install plus a start can use two: `backup_pin` a good world.
+- `backup_restore {id}` needs Sean's Allow and saves the current files first. Servers must be stopped.
+- Left out: build outputs, Gradle caches, server cache/libraries/versions, logs. They are zips on the same drive, so
+  they don't protect against a dead drive.
+- `gradle_run {clean:true, internet:true}` when old build state is broken or not trusted.
+- Numbers live in `VCC\workbench.properties` (restart Claude after a change).
+
+## What is enforced (0.3.2)
 
 Windows enforces: AppContainer per project/server (only its folders; no HKCU; network only when allowed), Job Object
 (memory, CPU, process count, no breakaway, kill on stop/close/helper crash), private desktop (no screen capture,
 clipboard or other windows), clean environment. The helper checks: Allow windows, approval binding, disk limits
 (every 20 s), log caps, server.properties, link-safe file access. Details: `docs/superpowers/specs/2026-12-21-workbench-security-audit.md`.
 
-## One-time setup on Sean's PC (0.3.0)
+## One-time setup on Sean's PC (0.3.2)
 
 - Helper runs on Java 25 (Adoptium 25 is installed); builds and servers stay on Java 21.
 - C:\, C:\Users and C:\Users\mailt need one list-only entry each (the helper never changes them by itself) for the sandbox capability, from an admin terminal. The admin
   command only runs from a copy under Program Files whose SHA-256 matches the one from CI:
-  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.1.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
+  `java -jar "C:\Program Files\VCC Workbench\vcc-workbench-0.3.2.jar" --root C:\Users\mailt\VCC --parent-list grant --expect-sha256 <sha>`.
   `plan` (no admin, PowerShell line starts with &, changes nothing) shows before/after; `revoke` undoes it.
   Always show Sean `plan` output and the revoke command before asking. Never run it for him.
 - The admin command also needs Java under Program Files and a terminal without JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,

@@ -651,6 +651,34 @@ public class WinSandboxTest {
         assertEquals(Path.of(System.getenv("ProgramFiles")), ParentListSetup.programFiles());
     }
 
+    /** Restored files must work in the project's sandbox, and stay closed to other projects. */
+    @Test public void aRestoredProjectStillWorksInItsSandbox() throws Exception {
+        assertTrue(run("write", projA.resolve("before.txt").toString()).contains("PROBE write OK"));
+        Path src = projA.resolve("restore-src/keep.txt"), git = projA.resolve(".git/objects/ab/readonly");
+        Files.createDirectories(src.getParent());
+        Files.writeString(src, "original");
+        Files.createDirectories(git.getParent());
+        Files.writeString(git, "object");
+        git.toFile().setReadOnly();
+        Path outside = Files.writeString(Files.createDirectories(base.resolve("personal-b")).resolve("secret.txt"), "personal");
+        Path j = junction(projA.resolve("jb"), outside.getParent());
+        dev.valeria.vcc.workbench.Backups b = new dev.valeria.vcc.workbench.Backups(ws, dev.valeria.vcc.workbench.Settings.DEFAULTS,
+                java.time.Clock.systemDefaultZone(), () -> Long.MAX_VALUE);
+        var e = b.create("plugins/a", "test").orElseThrow();
+        assertTrue(e.skippedLinks() >= 1);
+        Files.writeString(src, "ruined");
+        b.restore(e.id());
+        assertEquals("original", Files.readString(src));
+        assertEquals("personal", Files.readString(outside));
+        assertFalse(Files.exists(j, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(run("read", src.toString()).contains("PROBE read OK"));
+        assertTrue(run("write", src.toString()).contains("PROBE write OK"));
+        assertTrue(run("write", src.resolveSibling("new.txt").toString()).contains("PROBE write OK"));
+        assertTrue(run("read", ws.resolve("backups").resolve(e.id() + ".zip").toString()).contains("PROBE read DENIED"));
+        assertTrue(run("write", ws.resolve("backups/planted.zip").toString()).contains("PROBE write DENIED"));
+        assertTrue(run("write", ws.resolve("workbench.properties").toString()).contains("PROBE write DENIED"));
+    }
+
     @Test public void setupCommandPlansWithoutChangingAnything() throws Throwable {
         String before = ParentAcl.read(Path.of(System.getProperty("user.home")));
         String plan = ParentListSetup.run("plan", ws, base.resolve("grants-plan.txt"), false);

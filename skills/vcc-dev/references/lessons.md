@@ -79,3 +79,6 @@ entries that say the same thing into one rule and drop ones a later fix made obs
 - Name sandboxes and reservations from the real folder (toRealPath), never the typed name: Windows ignores case.
 - Skipping a link while hashing build files hides code. Refuse the build instead.
 - Close check-then-use races by making sure no sandboxed code runs, not by trusting Windows' junction rule.
+- 2026-12-22. Files moved into a folder by rename keep the permissions of where they were created (Windows). Extract a
+  restore inside the target folder, or the sandbox can't open the restored files.
+- Excluding every folder called "build" loses Java packages named build. Only exclude it directly inside a Gradle module.

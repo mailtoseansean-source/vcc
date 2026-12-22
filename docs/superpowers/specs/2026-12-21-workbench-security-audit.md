@@ -1,4 +1,4 @@
-# VCC workbench: security audit (stage 3; 0.3.0 was held back by the fourth review, 0.3.1 is the candidate)
+# VCC workbench: security audit (stage 3; 0.3.0 was held back by the fourth review, 0.3.2 is the candidate)
 
 Scope: the unsandboxed helper (`vcc-workbench.jar`, Java 25, Sean's account) as the boundary between Claude, the sandboxed jobs and Sean's PC. Passing tests mean the tested protections were enforced in those tests, on that machine. They don't prove complete security. Nothing here counts as verified on Sean's PC until `sandbox_selftest` passes there.
 
@@ -13,7 +13,7 @@ Revised after the second (H1, H2, M1-M9, L1-L10) third and fourth independent re
 | Memory, CPU, process count, no breakaway, kill on stop/close/helper death | Enforced by Windows (Job Object), limits read back after setting |
 | Clean environment block | Enforced by construction (the child only ever gets the block the helper builds) |
 | Process starts only after limits, job assignment and token checks pass | Enforced by the launch order (suspended until verified) |
-| Disk limit per job, 2 GB free-space floor, log size caps | Helper check every 20 s, not Windows (no per-folder quota without admin). A job can overshoot between checks. NTFS alternate data streams are not counted; the free-space floor still stops every job |
+| Disk limit per job, 10 GB free-space floor (`disk.floor.gb`), log size caps | Helper check every 20 s, not Windows (no per-folder quota without admin). A job can overshoot between checks. NTFS alternate data streams are not counted; the free-space floor still stops every job |
 | Allow windows | Helper permission check. Allow needs a mouse press and release that a low-level hook saw, that Windows does not flag as injected, both on the Allow button itself with no other window over it, each click used once. Keyboard, SendInput and posted window messages don't count (tested). Covered, moved or look-alike windows are checked too, but that part and a real click at other display scalings are untested. **It is not protection against a program already running as Sean:** such a program can edit `~/.vcc/workbench/approvals.json` or replace the helper. Sandboxed jobs can't reach either |
 | Approval binding (scripts, tasks, flags, internet, sandbox, writes, helper jar SHA-256), task/flag allowlists, server.properties checks, plugins only from builds/ | Helper permission checks |
 
@@ -45,6 +45,7 @@ Residual risks:
 - A bug in the helper's handling of untrusted files or output would run with Sean's rights. Mitigation: small surface, size caps, no parsing beyond line splitting, properties and two YAML flags.
 - Claude (the MCP client) is trusted to call tools. The Allow windows are the human check for anything that runs code or touches the network. Claude never clicks them, and the window refuses clicks Windows marks as injected.
 - An approved build can leave things for the next build of the same project: its Gradle home caches (including compiled build scripts) and its build folder aren't re-checked, only the scripts, the pinned Gradle zip and downloaded dependencies are. It stays inside that project's sandbox.
+- `gradle_run` with `clean: true` deletes that state (build outputs, Gradle home, sandbox home and temp) and fetches everything again. Files a build wrote among the sources are not state it can tell apart; restore a backup for those.
 - Build scripts, source code and tests all run as code Sean is allowing; the Allow window says so.
 
 ## Filesystem races (links, junctions, hard links)
@@ -69,6 +70,7 @@ Residual risks:
 | One-time admin step | C:\, C:\Users and the home folder (the helper never changes these by itself) | Runs only from a copy of the helper under Program Files whose SHA-256 matches `--expect-sha256`; prints the jar SHA-256; the Java running it must also be under Program Files, and it refuses if Java option variables or agents are set (an agent loaded before the check could still defeat it, so use a fresh admin terminal). `--revoke-sandbox-grants` refuses to run as administrator. The jar's check of itself can't prove a swapped jar wrong, so Sean checks the copy with certutil first; backups kept next to that admin-only copy. `plan` changes nothing and shows before/after |
 | Private desktop "vcc-sandbox-<random>" | memory only | Gone when the helper exits |
 | Job objects | memory only | Gone when the helper exits; everything in them is killed |
+| Backups | VCC\backups (no sandbox can write or read it) | 5 per project, 3 per server, 20 GB in all by default, plus pinned ones (`VCC\workbench.properties`). Plain zips; not a copy on another drive |
 | Logs | VCC\logs | Bounded: job logs ≤ 300 files / 1 GB; daily logs 50 MB each, 30 days |
 
 `workbench_status` only reads permissions; it never changes them (an earlier version granted folders while reporting).

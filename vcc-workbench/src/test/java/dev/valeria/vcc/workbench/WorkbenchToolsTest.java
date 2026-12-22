@@ -29,6 +29,7 @@ public class WorkbenchToolsTest {
     private JobRunner runner;
     private ToolRegistry registry;
     private WorkbenchTools tools;
+    private Backups backups;
     private final List<String> asked = new ArrayList<>();
     private boolean answer = true;
     private Runnable whileAsking; // runs once while an Allow window is "open"
@@ -51,7 +52,7 @@ public class WorkbenchToolsTest {
                 + "while read line; do echo \"cmd: $line\"; if [ \"$line\" = stop ]; then echo bye; exit 0; fi; done\n");
         Files.setPosixFilePermissions(bin.resolve(JavaLocator.javaExe()), PosixFilePermissions.fromString("rwxr-xr-x"));
         tools = new WorkbenchTools(ws, stop, runner, log, store, approvals, () -> Optional.of(java21), Clock.systemUTC(),
-                Duration.ofSeconds(20));
+                Duration.ofSeconds(20), backups = new Backups(root, Settings.DEFAULTS, Clock.systemUTC(), () -> Long.MAX_VALUE));
         tools.paperSource(new WorkbenchTools.PaperSource() {
             @Override public String buildsJson(String version) {
                 return "[{\"id\": 41, \"channel\": \"STABLE\", \"downloads\": {\"server:default\": {\"name\": \"paper-" + version + "-41.jar\","
@@ -100,7 +101,7 @@ public class WorkbenchToolsTest {
         list.forEach(e -> names.add(e.getAsJsonObject().get("name").getAsString()));
         assertEquals(Set.of("workbench_status", "workspace_init", "java_info", "gradle_run", "job_status",
                 "job_cancel", "emergency_stop", "sandbox_selftest", "gradle_pin", "paper_download", "server_create", "server_accept_eula", "server_install",
-                "server_start", "server_command", "server_log", "server_stop"), names);
+                "server_start", "server_command", "server_log", "server_stop", "backup_create", "backup_list", "backup_pin", "backup_restore"), names);
     }
 
     @Test public void paperDownloadAsksWithFileSourceAndSize() throws Exception {
@@ -337,6 +338,113 @@ public class WorkbenchToolsTest {
         assertFalse(call("server_install", install).startsWith("ERROR"));
     }
 
+    private List<String> reasons(String target) throws Exception {
+        return backups.list().stream().filter(e -> e.target().equals(target)).map(Backups.Entry::reason).toList();
+    }
+
+    @Test public void everyBuildIsBackedUpFirst() throws Exception {
+        Path p = fakeProject("hello");
+        Files.writeString(root.resolve("textures/a.png"), "t");
+        // The "build" ruins its own sources: the backup must hold what was there before it ran.
+        Files.writeString(p.resolve("gradlew"), "#!/bin/sh\necho ruined > src.txt\n");
+        Files.writeString(p.resolve("src.txt"), "good");
+        assertFalse(call("gradle_run", BUILD_HELLO).startsWith("ERROR"));
+        assertEquals("ruined\n", Files.readString(p.resolve("src.txt")));
+        assertEquals(List.of("build"), reasons("mods/hello"));
+        assertEquals(List.of("build"), reasons("assets"));
+        String id = backups.list().stream().filter(e -> e.target().equals("mods/hello")).findFirst().orElseThrow().id();
+        int before = asked.size();
+        String out = call("backup_restore", "{\"id\":\"" + id + "\"}");
+        assertFalse(out, out.startsWith("ERROR"));
+        assertEquals("a restore needs Sean's Allow", before + 1, asked.size());
+        assertEquals("good", Files.readString(p.resolve("src.txt")));
+    }
+
+    @Test public void aDeniedRestoreChangesNothing() throws Exception {
+        Path p = fakeProject("hello");
+        String made = call("backup_create", "{\"target\":\"mods/hello\"}");
+        assertFalse(made, made.startsWith("ERROR"));
+        Files.writeString(p.resolve("build.gradle"), "// changed\n");
+        answer = false;
+        assertTrue(call("backup_restore", "{\"id\":\"" + backups.list().get(0).id() + "\"}").startsWith("ERROR"));
+        assertEquals("// changed\n", Files.readString(p.resolve("build.gradle")));
+    }
+
+    @Test public void aBuildThatCantBeBackedUpDoesntRun() throws Exception {
+        Path p = fakeProject("hello");
+        Files.delete(root.resolve("backups"));
+        Files.writeString(root.resolve("backups"), "not a folder");
+        String out = call("gradle_run", BUILD_HELLO);
+        assertTrue(out, out.startsWith("ERROR") && out.contains("back up"));
+        assertFalse(Files.exists(p.resolve("build")));
+    }
+
+    @Test public void serversAreBackedUpBeforeInstallAndStartAndOnlyWhileStopped() throws Exception {
+        readyServer();
+        Path level = root.resolve("test-servers/test1/world/level.dat");
+        Files.createDirectories(level.getParent());
+        Files.writeString(level, "day 1");
+        Path built = Files.createDirectories(root.resolve("builds/myplugin/1.0-20261221-080000"));
+        Files.writeString(built.resolve("myplugin-1.0.jar"), "jar");
+        String install = call("server_install", "{\"name\":\"test1\",\"build\":\"myplugin/1.0-20261221-080000/myplugin-1.0.jar\"}");
+        assertFalse(install, install.startsWith("ERROR"));
+        String start = call("server_start", "{\"name\":\"test1\"}");
+        assertFalse(start, start.startsWith("ERROR"));
+        assertEquals(List.of("install", "start"), reasons("test-servers/test1"));
+        String id = backups.list().get(0).id();
+        assertTrue(call("backup_create", "{\"target\":\"test-servers/test1\"}").startsWith("ERROR"));
+        int before = asked.size();
+        assertTrue(call("backup_restore", "{\"id\":\"" + id + "\"}").startsWith("ERROR"));
+        assertEquals(before, asked.size());
+        call("server_stop", "{\"name\":\"test1\"}");
+        Files.writeString(level, "corrupted");
+        String out = call("backup_restore", "{\"id\":\"" + id + "\"}");
+        assertFalse(out, out.startsWith("ERROR"));
+        assertEquals("day 1", Files.readString(level));
+        assertFalse("from before the install", Files.exists(root.resolve("test-servers/test1/plugins/myplugin-1.0.jar")));
+        assertTrue("the restored server keeps Mojang's file", Files.exists(root.resolve("test-servers/test1/cache/mojang_1.21.11.jar")));
+    }
+
+    @Test public void pinnedBackupsShowInTheList() throws Exception {
+        fakeProject("hello");
+        call("backup_create", "{\"target\":\"mods/hello\"}");
+        String id = backups.list().get(0).id();
+        call("backup_pin", "{\"id\":\"" + id + "\",\"pinned\":true}");
+        String out = call("backup_list", "{}");
+        assertTrue(out, out.contains(id) && out.contains("PINNED") && out.contains("20.0 GB"));
+    }
+
+    @Test public void aCleanBuildStartsWithoutAnyOldBuildState() throws Exception {
+        Path p = fakeProject("hello");
+        assertFalse(call("gradle_run", BUILD_HELLO).startsWith("ERROR"));
+        Path gradleHome = root.resolve(".gradle-home/vcc.build.mods.hello"), box = root.resolve("sandboxes/vcc.build.mods.hello");
+        for (Path bad : List.of(p.resolve("build/bad.class"), p.resolve(".gradle/bad.bin"), p.resolve("buildSrc/build/bad.class"),
+                gradleHome.resolve("caches/bad.bin"), gradleHome.resolve("init.d/bad.gradle"), box.resolve("home/bad"), box.resolve("tmp/bad"))) {
+            Files.createDirectories(bad.getParent());
+            Files.writeString(bad, "contaminated");
+        }
+        Path source = p.resolve("src/main/java/build/Keep.java");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "source");
+        String offline = call("gradle_run", "{\"project\":\"hello\",\"tasks\":[\"build\"],\"clean\":true}");
+        assertTrue(offline, offline.startsWith("ERROR") && offline.contains("internet"));
+        assertTrue("nothing is deleted before the build is allowed", Files.exists(gradleHome.resolve("caches/bad.bin")));
+        answer = false;
+        String clean = "{\"project\":\"hello\",\"tasks\":[\"build\"],\"clean\":true,\"internet\":true}";
+        assertTrue(call("gradle_run", clean).startsWith("ERROR"));
+        assertTrue(Files.exists(gradleHome.resolve("caches/bad.bin")));
+        answer = true;
+        String out = call("gradle_run", clean);
+        assertFalse(out, out.startsWith("ERROR"));
+        assertTrue(asked.get(asked.size() - 1), asked.get(asked.size() - 1).contains("Clean build"));
+        for (Path bad : List.of(p.resolve("build/bad.class"), p.resolve(".gradle/bad.bin"), p.resolve("buildSrc/build"),
+                gradleHome.resolve("caches"), gradleHome.resolve("init.d"), box.resolve("home/bad"), box.resolve("tmp/bad"))) {
+            assertFalse(bad.toString(), Files.exists(bad));
+        }
+        assertTrue(Files.exists(source));
+        assertTrue(Files.exists(p.resolve("build/libs/hello.jar")));
+    }
+
     @Test public void aBuildIsRefusedBeforeAskingWhileItsSandboxIsBusy() throws Exception {
         Path p = fakeProject("hello");
         Job busy = runner.start("test", new dev.valeria.vcc.workbench.sandbox.LaunchSpec(List.of("sh", "-c", "sleep 30"), p, java.util.Map.of(),
@@ -540,7 +648,7 @@ public class WorkbenchToolsTest {
             return true;
         };
         new WorkbenchTools(new Workspace(root), new StopSwitch(root), runner, new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()),
-                new ApprovalStore(root.resolve("logs/a4.json")), sneaky, () -> Optional.of(root), Clock.systemUTC(), Duration.ofSeconds(5)).register(r2);
+                new ApprovalStore(root.resolve("logs/a4.json")), sneaky, () -> Optional.of(root), Clock.systemUTC(), Duration.ofSeconds(5), backups).register(r2);
         ToolResult r = r2.call("gradle_run", args("{\"project\":\"relic\",\"tasks\":[\"build\"]}"));
         assertTrue(r.firstText(), r.isError() && r.firstText().contains("changed while"));
     }
@@ -575,7 +683,7 @@ public class WorkbenchToolsTest {
         StopSwitch stop = new StopSwitch(root);
         WorkbenchLog log = new WorkbenchLog(root.resolve("logs"), Clock.systemUTC());
         new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(root.resolve("logs/a2.json")), (t, b) -> true,
-                Optional::empty, Clock.systemUTC(), Duration.ofSeconds(5)).register(r2);
+                Optional::empty, Clock.systemUTC(), Duration.ofSeconds(5), backups).register(r2);
         ToolResult r = r2.call("gradle_run", args("{\"project\":\"relic\",\"tasks\":[\"build\"]}"));
         assertTrue(r.isError());
         assertTrue(r.firstText(), r.firstText().contains("Java 21"));
@@ -598,7 +706,7 @@ public class WorkbenchToolsTest {
         ToolRegistry r2 = new ToolRegistry();
         new WorkbenchTools(new Workspace(root), new StopSwitch(root), runner,
                 new WorkbenchLog(root.resolve("logs"), Clock.systemUTC()), new ApprovalStore(root.resolve("logs/a3.json")),
-                (t, b) -> true, () -> Optional.of(root), Clock.systemUTC(), Duration.ofSeconds(1)).register(r2);
+                (t, b) -> true, () -> Optional.of(root), Clock.systemUTC(), Duration.ofSeconds(1), backups).register(r2);
         String first = r2.call("gradle_run", args("{\"project\":\"slow\",\"tasks\":[\"build\"]}")).firstText();
         assertTrue(first, first.contains("still running"));
         String id = first.replaceAll("(?s).*job id ([A-Za-z0-9-]+).*", "$1");

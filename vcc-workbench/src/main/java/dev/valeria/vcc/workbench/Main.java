@@ -68,12 +68,20 @@ public final class Main {
         dev.valeria.vcc.workbench.sandbox.Launcher launcher = chooseLauncher(unsandboxed, ws.root());
         launcher.cleanupStale(ws.root()); // profiles a crashed helper left behind
         JobRunner runner = new JobRunner(logs, stop, log, JobRunner.DEFAULT_MAX_LOG_BYTES, launcher);
+        Settings settings = Settings.load(ws.root());
+        runner.minFreeBytes(settings.minFreeBytes());
+        Backups backups = new Backups(ws.root(), settings, clock, runner::freeBytes);
+        try {
+            backups.recover(); // undoes a restore the PC or Claude died in the middle of
+        } catch (java.io.IOException e) {
+            System.err.println("[vcc-workbench] an unfinished restore couldn't be undone yet: " + e);
+        }
         Runtime.getRuntime().addShutdownHook(new Thread(runner::close));
         Optional<Path> javaOverride = java;
         Optional<Path> java21 = JavaLocator.find21(javaOverride, JavaLocator.DEFAULT_SEARCH);
         ToolRegistry registry = new ToolRegistry();
         WorkbenchTools tools = new WorkbenchTools(ws, stop, runner, log, new ApprovalStore(approvalsFile()), new WindowApprovals(approvalsFile().getParent().resolve("asks"), Duration.ofSeconds(ApprovalWindow.TIMEOUT_SECONDS + 10), WindowApprovals.defaultLauncher()),
-                () -> java21, clock, Duration.ofSeconds(50));
+                () -> java21, clock, Duration.ofSeconds(50), backups);
         tools.register(registry);
         com.google.gson.JsonObject started = new com.google.gson.JsonObject();
         started.addProperty("version", version());
