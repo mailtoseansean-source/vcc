@@ -119,11 +119,19 @@ public class WinEndToEndTest {
             tool(registry, "gradle_run", offline);
             Files.writeString(src, Files.readString(src).replace("one", "two"));
             Files.writeString(project.resolve("gradle.properties"), "version=0.1.1\n");
-            assertTrue(tool(registry, "gradle_run", offline).contains("seq-0.1.1.jar"));
-            assertTrue(tool(registry, "gradle_run", "{\"project\":\"seq\",\"tasks\":[\"build\"],\"clean\":true,\"internet\":true}").contains("seq-0.1.1.jar"));
+            tool(registry, "gradle_run", offline);
+            assertEquals("the edited version is filed", 1, filed("seq-0.1.1.jar"));
+            tool(registry, "gradle_run", "{\"project\":\"seq\",\"tasks\":[\"build\"],\"clean\":true,\"internet\":true}");
+            assertEquals("the clean build is filed too", 2, filed("seq-0.1.1.jar"));
             tool(registry, "gradle_run", offline);
         } finally {
             runner.close();
+        }
+    }
+
+    private static long filed(String jar) throws Exception {
+        try (var w = Files.walk(ws.resolve("builds").resolve("seq"))) {
+            return w.filter(p -> p.getFileName().toString().equals(jar)).count();
         }
     }
 
