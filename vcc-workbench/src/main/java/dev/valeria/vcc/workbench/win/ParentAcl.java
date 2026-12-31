@@ -264,13 +264,24 @@ final class ParentAcl {
         }
     }
 
-    /** A new file for every change (never reused, never through a link), with the permissions from just before it. */
+    /**
+     * A new file for every change (never reused, never through a link), with the permissions from just before it.
+     * Two changes in the same millisecond (a grant and a revoke in a test) take the next free number, so the newer
+     * file still sorts after the older one.
+     */
     private static Path backup(Path folder, String before, String capSid, Path backupDir) throws java.io.IOException {
         Files.createDirectories(backupDir);
-        Path backup = backupDir.resolve(backupName(folder) + "." + System.currentTimeMillis() + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
-        Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
-                java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-        return backup;
+        long stamp = System.currentTimeMillis();
+        for (int i = 0; ; i++) {
+            Path backup = backupDir.resolve(backupName(folder) + "." + (stamp + i) + "." + Integer.toHexString(capSid.hashCode()) + ".sddl");
+            try {
+                Files.writeString(backup, folder + "\n" + before + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                return backup;
+            } catch (java.nio.file.FileAlreadyExistsException e) {
+                if (i >= 1000) throw e;
+            }
+        }
     }
 
     static void revoke(Path folder, String capSid) throws Throwable {
