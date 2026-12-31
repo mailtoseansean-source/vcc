@@ -197,6 +197,16 @@ public class WinSandboxTest {
         assertFalse(out, out.contains("allocated 576 MB") || out.contains("PROBE alloc OK"));
     }
 
+    /** MaxRAM makes Java size itself as on a 96 GB PC (Sean's LA PC), where every 1 GB probe died at launch. */
+    @Test public void selfTestProbesAlsoRunOnA96GbPc() throws Exception {
+        Path f = projA.resolve("own-96-" + UUID.randomUUID() + ".txt");
+        List<String> big = List.of("-XX:MaxRAM=96g");
+        assertFalse("control: without a small start it dies first", run(false, new Limits(1024, 100, 8), big, "write", f.toString()).contains("PROBE write"));
+        String out = run(false, new Limits(1024, 100, 8), SelfTest.probeJvm(big), "write", f.toString());
+        assertTrue(out, out.contains("PROBE write OK"));
+        assertTrue(Files.exists(f));
+    }
+
     @Test public void cpuHardCapHolds() throws Exception {
         String out = run(false, new Limits(1024, 10, 8), List.of(), "spin", "4", "5000");
         Matcher m = Pattern.compile("CPU (\\d+) WALL (\\d+) CORES (\\d+)").matcher(out);

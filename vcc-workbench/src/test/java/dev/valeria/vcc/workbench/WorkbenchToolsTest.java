@@ -694,7 +694,7 @@ public class WorkbenchToolsTest {
         Files.writeString(p.resolve(Workspace.wrapperName()), "#!/bin/sh\necho \"GUH=$GRADLE_USER_HOME\"\necho \"JTO=$JAVA_TOOL_OPTIONS\"\n");
         String out = call("gradle_run", "{\"project\":\"relic\",\"tasks\":[\"build\"]}");
         assertTrue(out, out.contains("GUH=" + root.resolve(".gradle-home")));
-        assertTrue(out, out.contains("JTO=-Xmx2g"));
+        assertTrue(out, out.contains("JTO=-Xms16m -Xmx2g"));
     }
 
     @Test public void refusesProjectWithoutItsOwnSettingsFile() throws Exception {

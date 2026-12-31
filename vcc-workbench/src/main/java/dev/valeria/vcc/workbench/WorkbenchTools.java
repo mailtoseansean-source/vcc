@@ -29,7 +29,11 @@ public final class WorkbenchTools {
     static final Duration STATUS_WAIT = Duration.ofSeconds(45);
     static final int TAIL_LINES = 60;
     static final String GRADLE_HEAP = "-Dorg.gradle.jvmargs=-Xmx3g";
-    static final String JVM_CAP = "-Xmx2g";
+    /**
+     * Every JVM a build starts: at most 2 GB, and a small start. Without -Xms Java commits 1/64 of the PC's memory at
+     * once (1.5 GB on a 96 GB PC), so a few JVMs could fill the build's 6 GB limit before doing any work.
+     */
+    static final String JVM_CAP = "-Xms16m -Xmx2g";
     /** A task path: optional leading ':', segments that start with a letter. Can never be an option or hold shell characters. */
     static final java.util.regex.Pattern TASK = java.util.regex.Pattern.compile(":?[A-Za-z][A-Za-z0-9_-]{0,63}(:[A-Za-z][A-Za-z0-9_-]{0,63}){0,8}");
     static final Set<String> FLAGS = Set.of("--stacktrace", "--info", "--offline", "--console=plain", "--no-daemon",

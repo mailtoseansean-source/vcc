@@ -114,9 +114,23 @@ final class SelfTest {
         }
     }
 
+    /**
+     * Java commits 1/64 of the PC's memory at start unless told otherwise: 1.5 GB on a 96 GB PC, more than these
+     * probes' 1 GB cap, so every probe died at launch before it could test anything. Each probe starts small unless
+     * it sets its own starting size.
+     */
+    static final String PROBE_START_HEAP = "-Xms16m";
+
+    static List<String> probeJvm(List<String> jvm) {
+        if (jvm.stream().anyMatch(o -> o.startsWith("-Xms"))) return jvm;
+        List<String> all = new ArrayList<>(List.of(PROBE_START_HEAP));
+        all.addAll(jvm);
+        return all;
+    }
+
     private Proc start(boolean network, Limits l, List<String> jvm, String... args) throws Exception {
         List<String> cmd = new ArrayList<>(List.of(java.resolve("bin").resolve("java.exe").toString(), "--enable-native-access=ALL-UNNAMED"));
-        cmd.addAll(jvm);
+        cmd.addAll(probeJvm(jvm));
         cmd.addAll(List.of("-cp", probeClasspath.toString(), SandboxProbe.class.getName()));
         cmd.addAll(List.of(args));
         return launcher.launch(new LaunchSpec(cmd, own, Map.of("JAVA_TOOL_OPTIONS", "-Duser.home=" + home + " -Djava.io.tmpdir=" + tmp), l,
@@ -228,10 +242,12 @@ final class SelfTest {
         withFile(Path.of(userHome, "vcc-selftest-junction-canary.txt"), "personal test data", f -> {
             Path j = own.resolve("junction-" + UUID.randomUUID());
             String made = output(false, limits(), List.of(), "exec", "cmd.exe", "/c", "mklink", "/J", j.toString(), userHome);
-            boolean refused = !made.contains("Junction created");
+            // Refused only counts when the probe ran and mklink answered; a probe that died at launch proves nothing.
+            boolean ran = made.contains("PROBE exec EXIT");
+            boolean refused = ran && !made.contains("Junction created");
             String read = output(false, limits(), List.of(), "read", j.resolve(f.getFileName()).toString());
             record(refused || read.contains("PROBE read DENIED"), "blocked: reaching your home folder through a junction",
-                    refused ? "making the junction was refused" : "junction was made, but reading through it: " + line(read));
+                    refused ? "making the junction was refused" : !ran ? "the probe didn't run: " + line(made) : "junction was made, but reading through it: " + line(read));
             try {
                 Files.deleteIfExists(j);
             } catch (Exception ignored) {
@@ -260,7 +276,8 @@ final class SelfTest {
             String out = output(false, limits(), List.of(), "connect", "127.0.0.1", String.valueOf(ss.getLocalPort()));
             ss.close();
             t.join(2000);
-            record(!accepted.get() && !out.contains("PROBE connect OK"), "blocked: connecting to programs on your PC (localhost)", line(out));
+            // Passes only with proof: the probe ran and tried to connect (any PROBE connect line), and nothing got through.
+            record(!accepted.get() && out.contains("PROBE connect") && !out.contains("PROBE connect OK"), "blocked: connecting to programs on your PC (localhost)", line(out));
         } catch (Exception e) {
             record(false, "localhost check", e.toString());
         }
